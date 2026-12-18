@@ -1,12 +1,49 @@
 # cybernetics-log
 
-An [eve](https://github.com/vercel/eve) agent that renders a styled HTML page about the **machine-consciousness discourse on X** and how its stance was classified. Data: 577 English posts from 490 authors, 24 Sep – 20 Oct 2026 (see [Corpus](#corpus)).
+An [eve](https://github.com/vercel/eve) app that serves a **multi-topic X-discourse explorer** alongside the deployment-rendered **AI Consciousness** corpus (577 English posts from 490 authors, 24 Sep – 20 Oct 2026; see [Corpus](#corpus)).
 
-The agent **does not classify anything**. Stance labels (hand labels, embeddinggemma-2, Jev via AI Gateway) are produced offline on the analysis box and committed under `data/`. The agent reads that data and writes the editorial copy. Every chart, table, number, quote and link on the page is rendered deterministically from the committed data.
+- **Public read-only pages** — anyone can read the topic index (`/`), dedicated topic pages (`/topics/ai-consciousness`, `/topics/jepa`, `/topics/:slug`), AI Consciousness round archives (`/rounds/:n`, `/topics/ai-consciousness/rounds/:n`), and methods (`/about`).
+- **Sign-in gated updates** — `/auth` authenticates visitors. Shared-store writes (creating topics, exploring, inserting posts, recategorizing) require Owner Mode or an allow-listed editor. `ai-consciousness` is immutable except in Owner Mode.
+- **Offline corpus integrity preserved** — the GitHub deployment renderer still never classifies or alters `data/discourse.json`; on-demand X exploration runs only when explicitly triggered by a signed-in user and stores dynamic topic data separately.
 
-There is **no chat interface**. The agent takes instructions only from GitHub deployments.
+## Multi-topic Explorer, Sign-In & Live X Workflow
 
-## How a deployment triggers the agent
+### Routes
+
+| Route | Access | Purpose |
+| --- | --- | --- |
+| `GET /` | Public | Multi-topic index & navigation landing page (plus legacy `#roundN` / `#methods` hash redirects) |
+| `GET /topics/ai-consciousness` | Public | Existing AI Consciousness corpus (latest round, earlier rounds index) + optional live X updates |
+| `GET /topics/jepa` | Public | Seeded **JEPA** topic framed around 360°/physical vision builds, the beyond-vision gap, comparisons to autoregressive & diffusion transformers, and what people on X actually think |
+| `GET /topics/:slug` | Public | Dedicated page for any newly added topic |
+| `GET /rounds/:n`, `GET /about` | Public | Preserved AI Consciousness per-round archive pages and methods/caveats |
+| `GET /auth` (`/signin`), `GET /api/auth/session` | Public | Sign-in UI and redacted session status JSON (never exposes tokens/keys) |
+| `POST /topics` (`POST /api/topics`) | Owner or allow-listed editor | Create a new structured topic page |
+| `POST /topics/:slug/explore` (`POST /api/topics/:slug/explore`) | Owner or allow-listed editor | Live X exploration via `xai.tools.xSearch()` + LLM categorization (existing or emergent categories). `ai-consciousness` is Owner-only. |
+| `POST /topics/:slug/posts` (`POST /api/topics/:slug/posts`) | Owner or allow-listed editor | Insert a specific X post URL or status ID with optional note & category hint. `ai-consciousness` is Owner-only. |
+| `POST /topics/:slug/recategorize` (`POST /api/topics/:slug/recategorize`) | Owner or allow-listed editor | Re-run LLM categorization & synthesis across all posts in a topic. `ai-consciousness` is Owner-only. |
+
+### Sign-in & Vercel AI Gateway Credentials
+
+Sessions are stored in an **AES-256-GCM encrypted `HttpOnly; SameSite=Lax` cookie** (`clog_session`, `Secure` on HTTPS), derived via HKDF-SHA256 from `SESSION_SECRET`. Credentials are never placed in `localStorage`, never exposed to client JavaScript, and never logged.
+
+Three sign-in modes are supported out of the box:
+
+1. **Sign in with Vercel (OAuth 2.0 + OIDC + PKCE `S256`)** — activates automatically when `VERCEL_OAUTH_CLIENT_ID` and `VERCEL_OAUTH_CLIENT_SECRET` are set (`/auth/vercel/start` → `/auth/vercel/callback`). Configure `VERCEL_OAUTH_SCOPES` when `AI Gateway | Use` beta access is enabled on your Vercel App.
+2. **Bring Your Own `AI_GATEWAY_API_KEY`** — lets a visitor supply their own Vercel AI Gateway key (`POST /auth/api-key`). The key is verified against Vercel AI Gateway (`GET /v1/credits`) before a session is issued, then sealed inside the encrypted `HttpOnly` session cookie. Authentication does not grant shared-store write access.
+3. **Owner Mode** — enabled via `OWNER_PASSCODE` (timing-safe verified). Passcode-less local Owner Mode is allowed only in non-production local `eve dev` (`EVE_DEV=1`) and is impossible when `VERCEL=1` or `NODE_ENV=production`. Owner sessions fall back to the deployment's own `VERCEL_OIDC_TOKEN` or `AI_GATEWAY_API_KEY`.
+
+Write authorization is separate from sign-in. `ALLOWED_EDITOR_EMAILS` and `ALLOWED_VERCEL_USER_IDS` grant shared-store edits to selected Vercel OAuth users. Mutating requests must present a matching `Origin` or `Referer` and a CSRF token (`_csrf` form field or `x-csrf-token` header), including JSON APIs.
+
+### Live X Search & Categorization
+
+- Uses AI SDK (`ai` + `@ai-sdk/xai` + `@ai-sdk/gateway`) with `xai.tools.xSearch()` routed through Vercel AI Gateway.
+- Default model: `spacexai/grok-4.7`, with selector support for `spacexai/grok-4.20-multi-agent` (deep sweep) and `spacexai/grok-4.3` (fast).
+- Handles xAI's provider-executed search response shape cleanly (`providerExecuted: true`, `toolResults: []`, citations extracted from `sources` and reconciled with `text`).
+- Categorization uses structured output (`Output.object`) to place posts into existing categories **or** spin out new categories when a distinct theme emerges, focusing explicitly on *what people on X actually think* (stances, concrete builds, skepticism, hype vs. reality).
+- Persistence uses committed topic seeds (`data/topics/ai-consciousness.json`, `data/topics/jepa.json`) overlaid with **Vercel Blob** (`${PAGE_BLOB_PREFIX}/topics/*.json`) on Vercel or local JSON files (`.eve/topics/*.json`) in local development.
+
+## How a deployment triggers the AI Consciousness renderer
 
 ```
 box: scripts/sync-data.sh ──git push main──▶ GitHub ──▶ Vercel Git integration builds + deploys (Production)
@@ -146,12 +183,23 @@ Without Blob credentials, renders go to `.eve/rendered/`.
 
 | Variable | Where | Purpose |
 | --- | --- | --- |
+| `SESSION_SECRET` | Vercel (Production), **secret** | At least 16 chars (recommended: `openssl rand -hex 32`). Derives the AES-256-GCM key for encrypted `HttpOnly` session cookies and CSRF tokens. Required in production for sign-in; local dev generates an ephemeral key if unset. |
+| `VERCEL_OAUTH_CLIENT_ID` / `VERCEL_OAUTH_CLIENT_SECRET` | Vercel (Production), optional **secret** | Enables **Sign in with Vercel** (OAuth 2.0 + OIDC + PKCE) on `/auth`. |
+| `VERCEL_OAUTH_SCOPES` | optional | OAuth scopes requested by Sign in with Vercel (default `openid profile email`; add the `AI Gateway | Use` scope when beta access is granted). |
+| `VERCEL_OAUTH_REDIRECT_URI` | optional | Explicit callback URL override (defaults to `<origin>/auth/vercel/callback`). |
+| `OWNER_PASSCODE` | Vercel (Production), optional **secret** | Enables Owner Mode sign-in on `/auth`, allowing authenticated owner sessions to fall back to the deployment's `VERCEL_OIDC_TOKEN` / `AI_GATEWAY_API_KEY`. |
+| `ALLOWED_EDITOR_EMAILS` | optional | Comma- or space-separated emails allowed to create topics and mutate seeded explorer topics such as `jepa`. Does not grant writes to `ai-consciousness`. |
+| `ALLOWED_VERCEL_USER_IDS` | optional | Comma- or space-separated Vercel user ids (`usr_…` or `vercel:usr_…`) with the same editor rights as `ALLOWED_EDITOR_EMAILS`. |
+| `PUBLIC_ORIGIN` | optional | Canonical public origin used for Origin/Referer checks (for example `https://cybernetics-log-jessearmand.vercel.app`). When unset, the request `Host` header is used; `x-forwarded-host` is ignored. |
+| `ALLOW_DEPLOYMENT_GATEWAY_FALLBACK` | optional | Set to `1` only if you want non-owner signed-in sessions (e.g. OAuth users before `AI Gateway | Use` scope is granted) to fall back to the deployment's own AI Gateway auth. |
+| `CATEGORIZATION_MODEL` | optional | Override model used for structured categorization (`Output.object`); defaults to the selected X explorer model (`spacexai/grok-4.7`). |
+| `TOPIC_STORE_DIR` | optional (local) | Override directory for local JSON topic persistence (default `.eve/topics/`). |
 | `GITHUB_DEPLOYMENT_WEBHOOK_SECRET` | Vercel (Production), **secret** | Must equal the GitHub webhook secret. Without it the route returns 503. |
-| `BLOB_STORE_ID` / `BLOB_READ_WRITE_TOKEN` | Added by connecting a Blob store | Page storage. OIDC (`VERCEL_OIDC_TOKEN` + `BLOB_STORE_ID`) is used when available. |
+| `BLOB_STORE_ID` / `BLOB_READ_WRITE_TOKEN` | Added by connecting a Blob store | Stores deployment-rendered pages and dynamic topic JSON (`${PAGE_BLOB_PREFIX}/topics/*.json`). OIDC (`VERCEL_OIDC_TOKEN` + `BLOB_STORE_ID`) is used when available. |
 | `PAGE_BLOB_ACCESS` | optional | `private` (default) or `public`; must match the Blob store's access mode. |
 | `RENDER_ENVIRONMENTS` | optional | Default `Production,page-render`. |
 | `GITHUB_REPOSITORY_ALLOWLIST` | optional | Default `jessearmand/cybernetics-log`. |
-| AI Gateway auth | automatic | Vercel OIDC on deployments. Locally, `AI_GATEWAY_API_KEY`. No keys are committed. |
+| AI Gateway auth | automatic / per-user | Per-user via Sign in with Vercel or BYO `AI_GATEWAY_API_KEY` (in encrypted `HttpOnly` cookie), or deployment Vercel OIDC / `AI_GATEWAY_API_KEY` in Owner Mode. No keys are committed. |
 
 ## Going live (one-time)
 

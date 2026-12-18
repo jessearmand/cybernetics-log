@@ -56,6 +56,21 @@ Run the validation the task requests. When it does not establish the behavior yo
 
 ## This project
 
-- The agent is a page renderer triggered only by signed GitHub `deployment_status` webhooks (`agent/channels/github-deployment.ts`). The default eve HTTP channel is disabled on purpose; don't re-enable it or add chat routes.
-- The agent never classifies. Data under `data/` is generated on the analysis box by `scripts/build_discourse.py`; change numbers there, not in agent code.
+This repository now serves two deliberate surfaces. Keep both invariants intact.
+
+### AI Consciousness offline corpus and deployment renderer (unchanged)
+
+- The signed GitHub `deployment_status` renderer (`agent/channels/github-deployment.ts`) still re-renders the original AI Consciousness log. The default eve HTTP channel stays disabled; do not re-enable it or add chat routes.
+- The renderer agent never classifies. The original AI Consciousness corpus under `data/` (`data/discourse.json` and the related label/round files) is generated on the analysis box by `scripts/build_discourse.py`. Change those numbers there, not in agent or explorer code.
+- Deployment renders must not rewrite `data/discourse.json` or the committed corpus figures.
+
+### Interactive multi-topic X discourse explorer (owner-requested)
+
+The shift to an interactive multi-topic explorer with authenticated on-demand LLM categorization is deliberate and was requested by the owner.
+
+- Public read routes: `/` (topic index), `/topics/:slug` (including `/topics/ai-consciousness` and `/topics/jepa`), plus the preserved AI Consciousness archives (`/rounds/:n`, `/about`).
+- Authenticated write routes: `POST /topics` (`POST /api/topics`), `POST /topics/:slug/explore`, `POST /topics/:slug/posts`, and `POST /topics/:slug/recategorize` (and the matching `/api/topics/...` JSON routes). Sign-in lives under `/auth`.
+- Seeded explorer topics live in `data/topics/*.json` (`ai-consciousness`, `jepa`). Dynamic topic state is stored separately in Vercel Blob or `.eve/topics/` and must not overwrite the offline corpus files.
+- On-demand LLM categorization (`agent/lib/x-explorer.ts`) runs only when an authorized editor explicitly triggers explore, insert, or recategorize. It may create or update dynamic topic categories and posts for explorer topics. It does not classify or mutate the original AI Consciousness offline corpus.
+- Shared-store writes require Owner Mode or an allow-listed editor (`ALLOWED_EDITOR_EMAILS` / `ALLOWED_VERCEL_USER_IDS`). `ai-consciousness` is immutable for every non-owner session.
 - Run `npm run check` (tsc + node:test) and `npm run build` before pushing.

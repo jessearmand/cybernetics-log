@@ -1,54 +1,38 @@
 import { defineChannel, GET, HEAD } from "eve/channels";
 
-import { DEFAULT_MODEL } from "../lib/config.ts";
-import { loadData } from "../lib/data.ts";
-import { pageHeaders } from "../lib/headers.ts";
-import { PLACEHOLDER_EDITORIAL, pageAt, renderSite } from "../lib/render.ts";
-import { listRounds, matchSitePath } from "../lib/rounds.ts";
-import { loadPage } from "../lib/store.ts";
+import { handleCorpusSubPage, handleHomePage, handleTopicPage } from "../lib/http-handlers.ts";
 
 /**
- * Serves the multi-page log. Read-only: there is no input here.
- * Before the first deployment-triggered render it builds pages from the
- * committed data with a banner, so known URLs never 404.
+ * Serves the public multi-topic X discourse explorer:
+ * - `/`                                   Topic index & navigation landing page
+ * - `/topics`                             Redirects to `/`
+ * - `/topics/:slug`                       Dedicated topic page (`/topics/ai-consciousness`, `/topics/jepa`, etc.)
+ * - `/topics/ai-consciousness/rounds/:n`  AI Consciousness round archive pages
+ * - `/rounds/:n`                          Preserved AI Consciousness round archive URLs
+ * - `/about`                              Methods, rounds 1–4 overview, caveats
  */
-async function htmlFor(pathname: string): Promise<{ html: string; path: string; rendered: boolean } | { notFound: true }> {
-  const data = await loadData(null);
-  const available = listRounds(data.discourse).map((r) => r.n);
-  const matched = matchSitePath(pathname, available);
-  if (!matched) return { notFound: true };
-
-  const stored = await loadPage(matched);
-  if (stored) return { html: stored, path: matched, rendered: true };
-
-  const site = renderSite(data.discourse, PLACEHOLDER_EDITORIAL, {
-    renderedAt: new Date().toISOString(),
-    model: `${DEFAULT_MODEL} (not yet run)`,
-    dataSource: data.source,
-    banner: "Awaiting the first deployment-triggered render: showing committed data without the agent's editorial copy.",
-  });
-  const html = pageAt(site, matched);
-  if (!html) return { notFound: true };
-  return { html, path: matched, rendered: false };
-}
-
-async function respond(pathname: string, method: "GET" | "HEAD"): Promise<Response> {
-  const result = await htmlFor(pathname);
-  if ("notFound" in result) {
-    return new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
-  }
-  const h = pageHeaders(result.path, result.rendered);
-  if (method === "HEAD") return new Response(null, { headers: h });
-  return new Response(result.html, { headers: h });
-}
-
 export default defineChannel({
   routes: [
-    GET("/", async () => respond("/", "GET")),
-    HEAD("/", async () => respond("/", "HEAD")),
-    GET("/about", async () => respond("/about", "GET")),
-    HEAD("/about", async () => respond("/about", "HEAD")),
-    GET("/rounds/:round", async (_req, { params }) => respond(`/rounds/${params.round}`, "GET")),
-    HEAD("/rounds/:round", async (_req, { params }) => respond(`/rounds/${params.round}`, "HEAD")),
+    GET("/", async (req) => handleHomePage(req, "GET")),
+    HEAD("/", async (req) => handleHomePage(req, "HEAD")),
+
+    GET("/topics", async () => new Response(null, { status: 302, headers: { location: "/" } })),
+    HEAD("/topics", async () => new Response(null, { status: 302, headers: { location: "/" } })),
+
+    GET("/topics/ai-consciousness/rounds/:round", async (req, { params }) =>
+      handleCorpusSubPage(req, `/rounds/${params.round}`, "GET"),
+    ),
+    HEAD("/topics/ai-consciousness/rounds/:round", async (req, { params }) =>
+      handleCorpusSubPage(req, `/rounds/${params.round}`, "HEAD"),
+    ),
+
+    GET("/topics/:slug", async (req, { params }) => handleTopicPage(req, params.slug ?? "", "GET")),
+    HEAD("/topics/:slug", async (req, { params }) => handleTopicPage(req, params.slug ?? "", "HEAD")),
+
+    GET("/about", async (req) => handleCorpusSubPage(req, "/about", "GET")),
+    HEAD("/about", async (req) => handleCorpusSubPage(req, "/about", "HEAD")),
+
+    GET("/rounds/:round", async (req, { params }) => handleCorpusSubPage(req, `/rounds/${params.round}`, "GET")),
+    HEAD("/rounds/:round", async (req, { params }) => handleCorpusSubPage(req, `/rounds/${params.round}`, "HEAD")),
   ],
 });
