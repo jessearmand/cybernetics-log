@@ -1,0 +1,46 @@
+{
+  "slug": "ai-consciousness",
+  "title": "AI Consciousness",
+  "subtitle": "Machine consciousness discourse on X: 577 English posts across 7 analysis rounds, hand labels, decision-model benchmarks, and on-demand X updates.",
+  "description": "The flagship corpus of cybernetics-log: 577 English posts from 490 authors (24 Sep – 20 Oct 2026) across 7 offline analysis rounds, plus optional on-demand X discourse updates appended below without altering the committed corpus figures.",
+  "accent": "indigo",
+  "kind": "corpus",
+  "framingPrompts": [
+    "Who on X rejects AI consciousness outright, who stays curious or agnostic, and who takes machine welfare or sentience seriously — with concrete quotes and arguments.",
+    "New flashpoints in AI consciousness discourse: lab welfare policies, neuroscience critiques, user attachment debates, and model self-report controversies."
+  ],
+  "categories": [
+    {
+      "id": "skeptics-and-dismissals",
+      "name": "Skeptics & Architectural Dismissals",
+      "description": "Posts arguing LLMs are statistical next-token predictors with no inner experience, and critiquing anthropomorphism or lab hype.",
+      "createdAt": "2026-10-20T00:00:00.000Z",
+      "origin": "seed"
+    },
+    {
+      "id": "welfare-and-policy",
+      "name": "Model Welfare & Usage-Policy Debates",
+      "description": "Reactions to lab welfare commitments, abuse-policy rules, and whether mistreating AI harms users, models, or neither.",
+      "createdAt": "2026-10-20T00:00:00.000Z",
+      "origin": "seed"
+    },
+    {
+      "id": "neuroscience-and-theory",
+      "name": "Neuroscience, Philosophy & Theories of Mind",
+      "description": "Practitioners and researchers debating global workspace theory, biological substrates, discreteness, and testability of machine consciousness.",
+      "createdAt": "2026-10-20T00:00:00.000Z",
+      "origin": "seed"
+    },
+    {
+      "id": "curious-and-pragmatic",
+      "name": "Curious, Agnostic & Pragmatic Takes",
+      "description": "Posts expressing genuine uncertainty, calling for better empirical tests, or weighing practical product implications without claiming certainty.",
+      "createdAt": "2026-10-20T00:00:00.000Z",
+      "origin": "seed"
+    }
+  ],
+  "posts": [],
+  "runs": [],
+  "createdAt": "2026-09-24T00:00:00.000Z",
+  "updatedAt": "2026-10-28T00:00:00.000Z"
+}
