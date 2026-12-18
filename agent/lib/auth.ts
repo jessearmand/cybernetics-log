@@ -4,6 +4,9 @@ export const SESSION_COOKIE_NAME = "clog_session";
 export const OAUTH_TX_COOKIE_NAME = "clog_oauth_tx";
 export const DEFAULT_SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 const OAUTH_TX_TTL_SECONDS = 60 * 10; // 10 minutes
+export const OAUTH_TOKEN_REFRESH_SKEW_MS = 60_000;
+export const OWNER_ONLY_TOPIC_SLUGS = new Set(["ai-consciousness"]);
+export const SEEDED_TOPIC_SLUGS = new Set(["ai-consciousness", "jepa"]);
 
 export type AuthMode = "vercel-oauth" | "user-api-key" | "owner";
 
@@ -28,6 +31,8 @@ export interface PublicSessionView {
   readonly email?: string;
   readonly credentialSource?: "vercel-oauth" | "user-api-key" | "deployment-fallback" | "none";
   readonly hasGatewayCredential: boolean;
+  readonly canWriteSharedStore: boolean;
+  readonly isOwner: boolean;
   readonly expiresAt?: string;
 }
 
@@ -58,11 +63,22 @@ export interface OAuthTransaction {
   readonly createdAt: number;
 }
 
+export interface GatewayKeyVerification {
+  readonly ok: boolean;
+  readonly status?: 400 | 401;
+  readonly error?: string;
+}
+
 let ephemeralDevSecret: Buffer | null = null;
 let warnedEphemeralSecret = false;
 
 function isProductionRuntime(): boolean {
   return (process.env.VERCEL === "1" || process.env.NODE_ENV === "production") && process.env.EVE_DEV !== "1";
+}
+
+/** True on Vercel or NODE_ENV=production, even if EVE_DEV is mis-set. */
+export function isDeployedRuntime(): boolean {
+  return process.env.VERCEL === "1" || process.env.NODE_ENV === "production";
 }
 
 function getEncryptionKey(purpose: "session-v1" | "oauth-tx-v1" | "csrf-v1"): Buffer {
@@ -136,8 +152,6 @@ export function parseCookieHeader(cookieHeader: string | null): Map<string, stri
 export function isSecureRequest(request?: Request): boolean {
   if (process.env.VERCEL === "1") return true;
   if (!request) return false;
-  const proto = request.headers.get("x-forwarded-proto");
-  if (proto) return proto.split(",")[0]!.trim().toLowerCase() === "https";
   try {
     return new URL(request.url).protocol === "https:";
   } catch {
@@ -186,20 +200,50 @@ export function verifyCsrfToken(session: AuthSession, candidate: string | null |
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+function configuredPublicOrigin(): string | null {
+  const raw = process.env.PUBLIC_ORIGIN?.trim();
+  if (!raw) return null;
+  try {
+    return new URL(raw).origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function requestHost(request: Request): string {
+  const hostHeader = request.headers.get("host")?.split(",")[0]?.trim();
+  if (hostHeader) return hostHeader.toLowerCase();
+  return new URL(request.url).host.toLowerCase();
+}
+
+function requestProtocol(request: Request): string {
+  if (process.env.VERCEL === "1") return "https:";
+  try {
+    return new URL(request.url).protocol;
+  } catch {
+    return "http:";
+  }
+}
+
 /**
- * Verifies same-origin for mutating requests. Accepts requests whose Origin or
- * Referer matches the request's Host/URL origin (or requests with no Origin/Referer
- * from non-browser clients). Rejects mismatched cross-site origins.
+ * Canonical origin for this request. Prefers PUBLIC_ORIGIN when set, otherwise
+ * the Host header / request URL. Client-supplied `x-forwarded-host` is ignored.
  */
-export function isSameOriginRequest(request: Request): boolean {
+export function resolveRequestOrigin(request: Request): string {
+  const configured = configuredPublicOrigin();
+  if (configured) return configured;
+  return `${requestProtocol(request)}//${requestHost(request)}`;
+}
+
+/**
+ * Verifies same-origin for mutating requests. Mutations must include Origin or
+ * Referer matching the canonical request origin. `x-forwarded-host` is never
+ * trusted over Host.
+ */
+export function isSameOriginRequest(request: Request, opts: { requireOriginOrReferer?: boolean } = {}): boolean {
   let expectedOrigin: string;
   try {
-    const u = new URL(request.url);
-    const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
-    const host = forwardedHost || request.headers.get("host") || u.host;
-    const proto = forwardedProto ? `${forwardedProto}:` : u.protocol;
-    expectedOrigin = `${proto}//${host}`.toLowerCase();
+    expectedOrigin = resolveRequestOrigin(request).toLowerCase();
   } catch {
     return false;
   }
@@ -216,17 +260,24 @@ export function isSameOriginRequest(request: Request): boolean {
       return false;
     }
   }
-  return true;
+  return opts.requireOriginOrReferer ? false : true;
 }
 
 export function deploymentHasGatewayFallback(): boolean {
   return Boolean(process.env.AI_GATEWAY_API_KEY?.trim() || process.env.VERCEL_OIDC_TOKEN?.trim() || process.env.VERCEL === "1");
 }
 
+export function oauthAccessTokenNeedsRefresh(session: AuthSession, now: number = Date.now()): boolean {
+  if (session.mode !== "vercel-oauth") return false;
+  if (typeof session.tokenExpiresAt !== "number") return false;
+  return session.tokenExpiresAt - OAUTH_TOKEN_REFRESH_SKEW_MS <= now;
+}
+
 export function resolveGatewayCredential(session: AuthSession | null): GatewayCredential | null {
   if (!session) return null;
 
   if (session.mode === "vercel-oauth" && session.gatewayToken) {
+    if (oauthAccessTokenNeedsRefresh(session)) return null;
     return {
       apiKey: session.gatewayToken,
       teamIdOrSlug: session.gatewayTeamIdOrSlug,
@@ -256,9 +307,43 @@ export function resolveGatewayCredential(session: AuthSession | null): GatewayCr
   return null;
 }
 
+function parseAllowList(raw: string | undefined): Set<string> {
+  return new Set(
+    (raw ?? "")
+      .split(/[,\s]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+export function isOwnerSession(session: AuthSession | null): boolean {
+  return session?.mode === "owner";
+}
+
+export function isAllowListedEditor(session: AuthSession | null): boolean {
+  if (!session) return false;
+  const emails = parseAllowList(process.env.ALLOWED_EDITOR_EMAILS);
+  const ids = parseAllowList(process.env.ALLOWED_VERCEL_USER_IDS);
+  if (session.email && emails.has(session.email.toLowerCase())) return true;
+  const userId = session.userId.toLowerCase();
+  if (ids.has(userId)) return true;
+  if (userId.startsWith("vercel:") && ids.has(userId.slice("vercel:".length))) return true;
+  return false;
+}
+
+export function canWriteSharedStore(session: AuthSession | null): boolean {
+  return isOwnerSession(session) || isAllowListedEditor(session);
+}
+
+export function canMutateTopic(session: AuthSession | null, slug: string): boolean {
+  if (!session) return false;
+  if (OWNER_ONLY_TOPIC_SLUGS.has(slug)) return isOwnerSession(session);
+  return canWriteSharedStore(session);
+}
+
 export function toPublicSessionView(session: AuthSession | null): PublicSessionView {
   if (!session) {
-    return { authenticated: false, hasGatewayCredential: false, credentialSource: "none" };
+    return { authenticated: false, hasGatewayCredential: false, credentialSource: "none", canWriteSharedStore: false, isOwner: false };
   }
   const cred = resolveGatewayCredential(session);
   return {
@@ -268,6 +353,8 @@ export function toPublicSessionView(session: AuthSession | null): PublicSessionV
     email: session.email,
     credentialSource: cred?.source ?? "none",
     hasGatewayCredential: Boolean(cred),
+    canWriteSharedStore: canWriteSharedStore(session),
+    isOwner: isOwnerSession(session),
     expiresAt: new Date(session.expiresAt).toISOString(),
   };
 }
@@ -279,6 +366,46 @@ export function validateGatewayApiKeyFormat(raw: string): { ok: true; key: strin
   if (key.length < 12 || key.length > 512) return { ok: false, error: "AI Gateway API key length looks invalid." };
   if (/[\s\r\n\0]/.test(key)) return { ok: false, error: "AI Gateway API key must not contain whitespace." };
   return { ok: true, key };
+}
+
+export interface VerifyGatewayApiKeyDeps {
+  readonly fetchFn?: typeof fetch;
+  readonly verifyApiKey?: (apiKey: string, teamIdOrSlug?: string) => Promise<boolean>;
+}
+
+/**
+ * Verifies a BYO AI Gateway key with a lightweight authenticated credits request.
+ * Format checks alone are not enough to issue a session.
+ */
+export async function verifyGatewayApiKeyAgainstGateway(
+  apiKey: string,
+  teamIdOrSlug?: string,
+  deps: VerifyGatewayApiKeyDeps = {},
+): Promise<GatewayKeyVerification> {
+  if (deps.verifyApiKey) {
+    const ok = await deps.verifyApiKey(apiKey, teamIdOrSlug);
+    return ok ? { ok: true } : { ok: false, status: 401, error: "Vercel AI Gateway rejected this API key." };
+  }
+
+  const fetchFn = deps.fetchFn ?? fetch;
+  try {
+    const url = new URL("https://ai-gateway.vercel.sh/v1/credits");
+    if (teamIdOrSlug) {
+      url.searchParams.set(teamIdOrSlug.startsWith("team_") ? "teamId" : "slug", teamIdOrSlug);
+    }
+    const res = await fetchFn(url, {
+      method: "GET",
+      headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (res.ok) return { ok: true };
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, status: 401, error: "Vercel AI Gateway rejected this API key." };
+    }
+    return { ok: false, status: 400, error: "Could not verify this AI Gateway API key." };
+  } catch {
+    return { ok: false, status: 401, error: "Could not verify this AI Gateway API key." };
+  }
 }
 
 export function createApiKeySession(opts: { apiKey: string; displayName?: string; teamIdOrSlug?: string; ttlSeconds?: number }): AuthSession {
@@ -297,11 +424,15 @@ export function createApiKeySession(opts: { apiKey: string; displayName?: string
   };
 }
 
+export function passcodeLessOwnerLoginAllowed(): boolean {
+  if (isDeployedRuntime()) return false;
+  return process.env.EVE_DEV === "1" && process.env.OWNER_MODE_DEV_ENABLED !== "0";
+}
+
 export function ownerModeStatus(): { enabled: boolean; requiresPasscode: boolean; hasDeploymentGateway: boolean } {
   const passcode = process.env.OWNER_PASSCODE?.trim();
-  const devOpen = process.env.EVE_DEV === "1" && process.env.OWNER_MODE_DEV_ENABLED !== "0";
   return {
-    enabled: Boolean(passcode) || devOpen,
+    enabled: Boolean(passcode) || passcodeLessOwnerLoginAllowed(),
     requiresPasscode: Boolean(passcode),
     hasDeploymentGateway: deploymentHasGatewayFallback(),
   };
@@ -310,8 +441,7 @@ export function ownerModeStatus(): { enabled: boolean; requiresPasscode: boolean
 export function verifyOwnerPasscode(candidate: string): boolean {
   const expected = process.env.OWNER_PASSCODE?.trim();
   if (!expected) {
-    // Only allow passcode-less owner login in explicit local `eve dev` mode
-    return process.env.EVE_DEV === "1" && process.env.OWNER_MODE_DEV_ENABLED !== "0";
+    return passcodeLessOwnerLoginAllowed();
   }
   const digestA = createHash("sha256").update(candidate, "utf8").digest();
   const digestB = createHash("sha256").update(expected, "utf8").digest();
@@ -354,15 +484,6 @@ export function safeReturnTo(raw: string | null | undefined): string {
   const trimmed = raw.trim();
   if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) return "/";
   return trimmed;
-}
-
-export function resolveRequestOrigin(request: Request): string {
-  const u = new URL(request.url);
-  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
-  const host = forwardedHost || request.headers.get("host") || u.host;
-  const proto = forwardedProto ? `${forwardedProto}:` : u.protocol;
-  return `${proto}//${host}`;
 }
 
 export function startVercelOAuth(request: Request, returnTo?: string): { authorizeUrl: string; txCookie: string } {
@@ -490,21 +611,20 @@ export async function completeVercelOAuthCallback(
     id_token?: string;
   };
   if (!tokenJson.access_token) throw new Error("Vercel token response missing access_token.");
+  if (!tokenJson.id_token) throw new Error("OAuth id_token missing.");
+
+  const claims = decodeJwtPayload(tokenJson.id_token);
+  if (!claims || typeof claims.nonce !== "string" || claims.nonce !== tx.nonce) {
+    throw new Error(typeof claims?.nonce === "string" ? "OAuth nonce mismatch." : "OAuth nonce missing.");
+  }
 
   let sub = "vercel-user";
   let displayName = "Vercel User";
   let email: string | undefined;
-
-  if (tokenJson.id_token) {
-    const claims = decodeJwtPayload(tokenJson.id_token);
-    if (claims && typeof claims.nonce === "string" && claims.nonce !== tx.nonce) {
-      throw new Error("OAuth nonce mismatch.");
-    }
-    if (typeof claims?.sub === "string") sub = claims.sub;
-    if (typeof claims?.name === "string" && claims.name.trim()) displayName = claims.name.trim();
-    else if (typeof claims?.preferred_username === "string") displayName = claims.preferred_username;
-    if (typeof claims?.email === "string") email = claims.email;
-  }
+  if (typeof claims.sub === "string") sub = claims.sub;
+  if (typeof claims.name === "string" && claims.name.trim()) displayName = claims.name.trim();
+  else if (typeof claims.preferred_username === "string") displayName = claims.preferred_username;
+  if (typeof claims.email === "string") email = claims.email;
 
   // Enrich profile from userinfo endpoint when available
   try {
@@ -537,4 +657,58 @@ export async function completeVercelOAuthCallback(
   };
 
   return { session, returnTo: tx.returnTo };
+}
+
+export type FreshSessionResult =
+  | { readonly status: "ok"; readonly session: AuthSession | null; readonly refreshed: boolean }
+  | { readonly status: "expired"; readonly session: null; readonly refreshed: false };
+
+/**
+ * Loads the request session and refreshes an expired Vercel OAuth access token
+ * when a refresh token is present. Callers must re-seal the cookie when
+ * `refreshed` is true, and prompt re-authentication when status is `expired`.
+ */
+export async function loadFreshSession(request: Request, deps: ExchangeOAuthDeps = {}): Promise<FreshSessionResult> {
+  const session = readSessionFromRequest(request);
+  if (!session) return { status: "ok", session: null, refreshed: false };
+  if (!oauthAccessTokenNeedsRefresh(session)) return { status: "ok", session, refreshed: false };
+
+  if (!session.refreshToken) return { status: "expired", session: null, refreshed: false };
+
+  const cfg = getVercelOAuthConfig();
+  if (!cfg.enabled || !cfg.clientId || !cfg.clientSecret) {
+    return { status: "expired", session: null, refreshed: false };
+  }
+
+  const fetchFn = deps.fetchFn ?? fetch;
+  try {
+    const tokenRes = await fetchFn(cfg.tokenUrl, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+        refresh_token: session.refreshToken,
+      }),
+    });
+    if (!tokenRes.ok) return { status: "expired", session: null, refreshed: false };
+    const tokenJson = (await tokenRes.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    if (!tokenJson.access_token) return { status: "expired", session: null, refreshed: false };
+    const now = Date.now();
+    const expiresInSec = typeof tokenJson.expires_in === "number" && tokenJson.expires_in > 0 ? tokenJson.expires_in : 3600;
+    const refreshed: AuthSession = {
+      ...session,
+      gatewayToken: tokenJson.access_token,
+      refreshToken: tokenJson.refresh_token || session.refreshToken,
+      tokenExpiresAt: now + expiresInSec * 1000,
+    };
+    return { status: "ok", session: refreshed, refreshed: true };
+  } catch {
+    return { status: "expired", session: null, refreshed: false };
+  }
 }

@@ -4,8 +4,10 @@ import { afterEach, beforeEach, test } from "node:test";
 import {
   createApiKeySession,
   createCsrfToken,
+  createOwnerSession,
   encodeSessionCookie,
   getVercelOAuthConfig,
+  loadFreshSession,
   readSessionFromRequest,
   resolveGatewayCredential,
   toPublicSessionView,
@@ -15,6 +17,8 @@ import {
 import {
   handleApiKeySignIn,
   handleAuthPage,
+  handleCreateTopic,
+  handleExploreTopic,
   handleLogout,
   handleOwnerSignIn,
   handleSessionJson,
@@ -24,6 +28,7 @@ import {
 import { createMemoryTopicStore } from "../agent/lib/topic-store.ts";
 
 const savedEnv = { ...process.env };
+const acceptGatewayKey = { verifyApiKey: async () => true };
 
 beforeEach(() => {
   process.env.SESSION_SECRET = "test-session-secret-at-least-32-chars-long";
@@ -35,6 +40,10 @@ beforeEach(() => {
   delete process.env.AI_GATEWAY_API_KEY;
   delete process.env.VERCEL_OIDC_TOKEN;
   delete process.env.EVE_DEV;
+  delete process.env.ALLOWED_EDITOR_EMAILS;
+  delete process.env.ALLOWED_VERCEL_USER_IDS;
+  delete process.env.PUBLIC_ORIGIN;
+  delete process.env.OWNER_MODE_DEV_ENABLED;
 });
 
 afterEach(() => {
@@ -48,6 +57,15 @@ function extractCookieValue(setCookie: string): string {
   return setCookie.split(";")[0]!;
 }
 
+function ownerCookieAndCsrf() {
+  const session = createOwnerSession("Owner");
+  return {
+    session,
+    cookie: encodeSessionCookie(session).split(";")[0]!,
+    csrf: createCsrfToken(session),
+  };
+}
+
 test("auth: BYO AI Gateway key encrypts in httpOnly cookie and never leaks in response or public view", async () => {
   const secretKey = "vck_live_super_secret_gateway_key_99999";
   const req = new Request("http://localhost:2000/auth/api-key", {
@@ -59,7 +77,7 @@ test("auth: BYO AI Gateway key encrypts in httpOnly cookie and never leaks in re
     body: JSON.stringify({ apiKey: secretKey, displayName: "Jesse" }),
   });
 
-  const res = await handleApiKeySignIn(req);
+  const res = await handleApiKeySignIn(req, acceptGatewayKey);
   assert.equal(res.status, 200);
   const setCookie = res.headers.get("set-cookie") ?? "";
   assert.match(setCookie, /clog_session=v1\./);
@@ -75,6 +93,7 @@ test("auth: BYO AI Gateway key encrypts in httpOnly cookie and never leaks in re
   assert.equal(json.session.mode, "user-api-key");
   assert.equal(json.session.credentialSource, "user-api-key");
   assert.equal(json.session.hasGatewayCredential, true);
+  assert.equal(json.session.canWriteSharedStore, false);
 
   // Reading the cookie back recovers the encrypted gateway token server-side
   const authedReq = new Request("http://localhost:2000/api/auth/session", {
@@ -92,7 +111,7 @@ test("auth: BYO AI Gateway key encrypts in httpOnly cookie and never leaks in re
   assert.equal(tamperedSession, null);
 
   // Public session endpoint never exposes secret
-  const sessRes = handleSessionJson(authedReq);
+  const sessRes = await handleSessionJson(authedReq);
   const sessText = await sessRes.text();
   assert.ok(!sessText.includes(secretKey));
   assert.equal(JSON.parse(sessText).displayName, "Jesse");
@@ -103,6 +122,22 @@ test("auth: API key validation rejects empty, short, or whitespace keys", () => 
   assert.equal(validateGatewayApiKeyFormat("short").ok, false);
   assert.equal(validateGatewayApiKeyFormat("vck_has space_12345").ok, false);
   assert.equal(validateGatewayApiKeyFormat("vck_valid_key_123456").ok, true);
+});
+
+test("auth: unverified BYO AI Gateway key is rejected before a session is issued", async () => {
+  const res = await handleApiKeySignIn(
+    new Request("http://localhost:2000/auth/api-key", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://localhost:2000" },
+      body: JSON.stringify({ apiKey: "vck_invalid_but_long_enough" }),
+    }),
+    { verifyApiKey: async () => false },
+  );
+  assert.equal(res.status, 401);
+  assert.equal(res.headers.get("set-cookie"), null);
+  const json = await res.json();
+  assert.equal(json.ok, false);
+  assert.match(json.error, /rejected this API key/i);
 });
 
 test("auth: Owner mode requires timing-safe OWNER_PASSCODE and uses deployment fallback", async () => {
@@ -134,6 +169,32 @@ test("auth: Owner mode requires timing-safe OWNER_PASSCODE and uses deployment f
   assert.ok(cred);
   assert.equal(cred.source, "deployment-fallback");
   assert.equal(cred.apiKey, undefined);
+});
+
+test("auth: passcode-less Owner Mode is impossible on Vercel or production even if EVE_DEV=1", async () => {
+  process.env.EVE_DEV = "1";
+  process.env.SESSION_SECRET = "test-session-secret-at-least-32-chars-long";
+
+  process.env.VERCEL = "1";
+  const vercelRes = await handleOwnerSignIn(
+    new Request("https://log.example.com/auth/owner", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://log.example.com" },
+      body: JSON.stringify({ passcode: "" }),
+    }),
+  );
+  assert.equal(vercelRes.status, 403);
+
+  delete process.env.VERCEL;
+  process.env.NODE_ENV = "production";
+  const prodRes = await handleOwnerSignIn(
+    new Request("https://log.example.com/auth/owner", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://log.example.com" },
+      body: JSON.stringify({ passcode: "" }),
+    }),
+  );
+  assert.equal(prodRes.status, 403);
 });
 
 test("auth: Sign in with Vercel OAuth 2.0 + PKCE start and callback flow", async () => {
@@ -211,6 +272,43 @@ test("auth: Sign in with Vercel OAuth 2.0 + PKCE start and callback flow", async
   assert.match(badStateRes.headers.get("location") ?? "", /error=OAuth\+state\+mismatch/);
 });
 
+test("auth: OAuth callback rejects an id_token that is missing nonce", async () => {
+  process.env.VERCEL_OAUTH_CLIENT_ID = "cl_vercel_test";
+  process.env.VERCEL_OAUTH_CLIENT_SECRET = "sec_vercel_test";
+
+  const startRes = handleVercelOAuthStart(new Request("https://log.example.com/auth/vercel/start"));
+  const loc = new URL(startRes.headers.get("location")!);
+  const state = loc.searchParams.get("state")!;
+  const txCookie = extractCookieValue(startRes.headers.get("set-cookie")!);
+
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/login/oauth/token")) {
+      const idPayload = Buffer.from(JSON.stringify({ sub: "usr_123", name: "No Nonce" })).toString("base64url");
+      return Response.json({
+        access_token: "vercel_oauth_access_tok_abc",
+        refresh_token: "vercel_oauth_refresh_tok_xyz",
+        expires_in: 3600,
+        id_token: `hdr.${idPayload}.sig`,
+      });
+    }
+    return Response.json({ sub: "usr_123" });
+  }) as typeof fetch;
+
+  const cbRes = await handleVercelOAuthCallback(
+    new Request(`https://log.example.com/auth/vercel/callback?code=auth_code_99&state=${encodeURIComponent(state)}`, {
+      headers: { cookie: txCookie },
+    }),
+    { oauthDeps: { fetchFn: mockFetch } },
+  );
+  assert.equal(cbRes.status, 303);
+  assert.match(cbRes.headers.get("location") ?? "", /error=OAuth\+nonce\+missing/);
+  assert.equal(
+    cbRes.headers.getSetCookie().some((c) => c.startsWith("clog_session=")),
+    false,
+  );
+});
+
 test("auth: CSRF tokens bind to session, cross-origin sign-in is rejected, and logout clears cookie", async () => {
   const s1 = createApiKeySession({ apiKey: "vck_one_1234567890", displayName: "One" });
   const s2 = createApiKeySession({ apiKey: "vck_two_1234567890", displayName: "Two" });
@@ -225,6 +323,7 @@ test("auth: CSRF tokens bind to session, cross-origin sign-in is rejected, and l
       headers: { "content-type": "application/json", origin: "https://evil.example" },
       body: JSON.stringify({ apiKey: "vck_valid_key_123456" }),
     }),
+    acceptGatewayKey,
   );
   assert.equal(xOrigin.status, 403);
 
@@ -237,6 +336,190 @@ test("auth: CSRF tokens bind to session, cross-origin sign-in is rejected, and l
   );
   assert.equal(logoutRes.status, 200);
   assert.match(logoutRes.headers.get("set-cookie") ?? "", /Max-Age=0/);
+});
+
+test("auth: forged x-forwarded-host cannot satisfy Origin checks", async () => {
+  const { cookie, csrf } = ownerCookieAndCsrf();
+  const store = createMemoryTopicStore();
+  const res = await handleCreateTopic(
+    new Request("http://localhost:2000/api/topics", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "https://evil.example",
+        host: "localhost:2000",
+        "x-forwarded-host": "evil.example",
+        cookie,
+        "x-csrf-token": csrf,
+      },
+      body: JSON.stringify({
+        title: "Forged Host",
+        subtitle: "Should not be created",
+        description: "Origin must match Host, not a spoofed forwarded host.",
+      }),
+    }),
+    { store },
+  );
+  assert.equal(res.status, 403);
+  assert.equal(await store.getTopic("forged-host"), null);
+});
+
+test("auth: JSON mutations without a CSRF token are rejected", async () => {
+  const { cookie } = ownerCookieAndCsrf();
+  const store = createMemoryTopicStore();
+  const res = await handleExploreTopic(
+    new Request("http://localhost:2000/api/topics/jepa/explore", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://localhost:2000", cookie },
+      body: JSON.stringify({ model: "spacexai/grok-4.7" }),
+    }),
+    "jepa",
+    { store },
+  );
+  assert.equal(res.status, 403);
+  const json = await res.json();
+  assert.match(json.error, /CSRF/i);
+});
+
+test("auth: mutation requests missing both Origin and Referer are rejected", async () => {
+  const { cookie, csrf } = ownerCookieAndCsrf();
+  const store = createMemoryTopicStore();
+  const res = await handleCreateTopic(
+    new Request("http://localhost:2000/api/topics", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, "x-csrf-token": csrf },
+      body: JSON.stringify({
+        title: "No Origin",
+        subtitle: "Missing origin header",
+        description: "Mutations must include Origin or Referer.",
+      }),
+    }),
+    { store },
+  );
+  assert.equal(res.status, 403);
+});
+
+test("auth: expired OAuth access tokens refresh when a refresh token is present", async () => {
+  process.env.VERCEL_OAUTH_CLIENT_ID = "cl_vercel_test";
+  process.env.VERCEL_OAUTH_CLIENT_SECRET = "sec_vercel_test";
+  process.env.ALLOWED_EDITOR_EMAILS = "editor@example.com";
+
+  const now = Date.now();
+  const expiredSession = {
+    mode: "vercel-oauth" as const,
+    userId: "vercel:usr_editor",
+    displayName: "Editor",
+    email: "editor@example.com",
+    gatewayToken: "expired_access_token",
+    refreshToken: "refresh_token_abc",
+    tokenExpiresAt: now - 5_000,
+    issuedAt: now - 10_000,
+    expiresAt: now + 60_000,
+  };
+  const cookie = encodeSessionCookie(expiredSession).split(";")[0]!;
+  const csrf = createCsrfToken(expiredSession);
+
+  let refreshCalls = 0;
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/login/oauth/token")) {
+      refreshCalls += 1;
+      const form = new URLSearchParams(String(init?.body ?? ""));
+      assert.equal(form.get("grant_type"), "refresh_token");
+      assert.equal(form.get("refresh_token"), "refresh_token_abc");
+      return Response.json({
+        access_token: "fresh_access_token",
+        refresh_token: "refresh_token_rotated",
+        expires_in: 3600,
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const store = createMemoryTopicStore();
+  const res = await handleExploreTopic(
+    new Request("http://localhost:2000/api/topics/jepa/explore", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost:2000",
+        cookie,
+        "x-csrf-token": csrf,
+      },
+      body: JSON.stringify({ model: "spacexai/grok-4.7" }),
+    }),
+    "jepa",
+    {
+      store,
+      oauthDeps: { fetchFn: mockFetch },
+      runner: {
+        async runXSearch(params) {
+          assert.equal(params.credential.apiKey, "fresh_access_token");
+          return { model: params.model, toolResultsCount: 0, sources: [], text: "no posts" };
+        },
+        async runCategorization() {
+          return { newCategories: [], posts: [] };
+        },
+      },
+    },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(refreshCalls, 1);
+  const setCookie = res.headers.get("set-cookie") ?? "";
+  assert.match(setCookie, /clog_session=v1\./);
+  const refreshed = readSessionFromRequest(new Request("http://localhost:2000/", { headers: { cookie: extractCookieValue(setCookie) } }));
+  assert.equal(refreshed?.gatewayToken, "fresh_access_token");
+  assert.equal(refreshed?.refreshToken, "refresh_token_rotated");
+});
+
+test("auth: expired OAuth tokens without a usable refresh are rejected", async () => {
+  process.env.VERCEL_OAUTH_CLIENT_ID = "cl_vercel_test";
+  process.env.VERCEL_OAUTH_CLIENT_SECRET = "sec_vercel_test";
+
+  const now = Date.now();
+  const expiredNoRefresh = {
+    mode: "vercel-oauth" as const,
+    userId: "vercel:usr_editor",
+    displayName: "Editor",
+    email: "editor@example.com",
+    gatewayToken: "expired_access_token",
+    tokenExpiresAt: now - 5_000,
+    issuedAt: now - 10_000,
+    expiresAt: now + 60_000,
+  };
+  const cookie = encodeSessionCookie(expiredNoRefresh).split(";")[0]!;
+  const csrf = createCsrfToken(expiredNoRefresh);
+  const store = createMemoryTopicStore();
+
+  const res = await handleExploreTopic(
+    new Request("http://localhost:2000/api/topics/jepa/explore", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost:2000",
+        cookie,
+        "x-csrf-token": csrf,
+      },
+      body: JSON.stringify({ model: "spacexai/grok-4.7" }),
+    }),
+    "jepa",
+    { store },
+  );
+  assert.equal(res.status, 401);
+  assert.match((await res.json()).error, /expired/i);
+  assert.match(res.headers.get("set-cookie") ?? "", /Max-Age=0/);
+
+  const failedRefresh = await loadFreshSession(
+    new Request("http://localhost:2000/", {
+      headers: {
+        cookie: encodeSessionCookie({ ...expiredNoRefresh, refreshToken: "refresh_token_abc" }).split(";")[0]!,
+      },
+    }),
+    {
+      fetchFn: (async () => new Response("nope", { status: 401 })) as typeof fetch,
+    },
+  );
+  assert.equal(failedRefresh.status, "expired");
 });
 
 test("auth: /auth page renders cleanly and shows Vercel OAuth ready-via-env note when unconfigured", async () => {
@@ -260,6 +543,7 @@ test("auth: production fails closed when SESSION_SECRET is unset", async () => {
       headers: { "content-type": "application/json", origin: "https://log.example.com" },
       body: JSON.stringify({ apiKey: "vck_valid_key_123456" }),
     }),
+    acceptGatewayKey,
   );
   assert.equal(res.status, 503);
   assert.throws(() => encodeSessionCookie(createApiKeySession({ apiKey: "vck_valid_key_123456" })));

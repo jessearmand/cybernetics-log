@@ -1,4 +1,6 @@
 import {
+  canMutateTopic,
+  canWriteSharedStore,
   clearOAuthTxCookie,
   clearSessionCookie,
   completeVercelOAuthCallback,
@@ -9,17 +11,19 @@ import {
   getVercelOAuthConfig,
   isSameOriginRequest,
   isSessionEncryptionConfigured,
+  loadFreshSession,
   ownerModeStatus,
-  readSessionFromRequest,
   resolveGatewayCredential,
   safeReturnTo,
   startVercelOAuth,
   toPublicSessionView,
   validateGatewayApiKeyFormat,
   verifyCsrfToken,
+  verifyGatewayApiKeyAgainstGateway,
   verifyOwnerPasscode,
   type AuthSession,
   type ExchangeOAuthDeps,
+  type VerifyGatewayApiKeyDeps,
 } from "./auth.ts";
 import { DEFAULT_MODEL } from "./config.ts";
 import { loadData } from "./data.ts";
@@ -28,7 +32,7 @@ import { PLACEHOLDER_EDITORIAL, pageAt, renderSite } from "./render.ts";
 import { listRounds, matchSitePath } from "./rounds.ts";
 import { loadPage } from "./store.ts";
 import { decorateAiConsciousnessHtml, renderAuthPage, renderTopicIndexPage, renderTopicPage } from "./topic-render.ts";
-import { getTopicStore, type TopicStore } from "./topic-store.ts";
+import { getTopicStore, persistTopicDelta, type TopicStore } from "./topic-store.ts";
 import { normalizeSlug, TOPIC_ACCENTS, type TopicAccent } from "./topics.ts";
 import { exploreTopicOnX, insertXPostIntoTopic, recategorizeTopic, type GatewayRunner } from "./x-explorer.ts";
 
@@ -36,6 +40,8 @@ export interface HandlerDeps {
   readonly store?: TopicStore;
   readonly runner?: GatewayRunner;
   readonly oauthDeps?: ExchangeOAuthDeps;
+  readonly verifyApiKey?: VerifyGatewayApiKeyDeps["verifyApiKey"];
+  readonly gatewayFetchFn?: typeof fetch;
 }
 
 function wantsJson(request: Request): boolean {
@@ -68,6 +74,13 @@ function redirectWithFlash(path: string, flash?: { notice?: string; error?: stri
   return new Response(null, { status: 303, headers });
 }
 
+function withOptionalCookie(response: Response, cookie?: string): Response {
+  if (!cookie) return response;
+  const headers = new Headers(response.headers);
+  headers.append("set-cookie", cookie);
+  return new Response(response.body, { status: response.status, headers });
+}
+
 async function parseBody(request: Request): Promise<Record<string, string>> {
   const ct = (request.headers.get("content-type") ?? "").toLowerCase();
   if (ct.includes("application/json")) {
@@ -87,12 +100,32 @@ async function parseBody(request: Request): Promise<Record<string, string>> {
   return out;
 }
 
-function requireAuthenticatedMutation(
+function mutationOriginRejected(request: Request): boolean {
+  return !isSameOriginRequest(request, { requireOriginOrReferer: true });
+}
+
+async function loadHandlerSession(
+  request: Request,
+  deps: HandlerDeps,
+): Promise<{ session: AuthSession | null; setCookie?: string; expired: boolean }> {
+  const fresh = await loadFreshSession(request, deps.oauthDeps);
+  if (fresh.status === "expired") {
+    return { session: null, setCookie: clearSessionCookie(request), expired: true };
+  }
+  return {
+    session: fresh.session,
+    setCookie: fresh.refreshed && fresh.session ? encodeSessionCookie(fresh.session, request) : undefined,
+    expired: false,
+  };
+}
+
+async function requireAuthenticatedMutation(
   request: Request,
   body: Record<string, string>,
   fallbackRedirect: string,
-): { ok: true; session: AuthSession } | { ok: false; response: Response } {
-  if (!isSameOriginRequest(request)) {
+  deps: HandlerDeps,
+): Promise<{ ok: true; session: AuthSession; setCookie?: string } | { ok: false; response: Response }> {
+  if (mutationOriginRejected(request)) {
     const msg = "Cross-origin mutation rejected.";
     return {
       ok: false,
@@ -102,30 +135,39 @@ function requireAuthenticatedMutation(
     };
   }
 
-  const session = readSessionFromRequest(request);
-  if (!session) {
-    const msg = "Sign in is required to perform this action.";
-    return {
-      ok: false,
-      response: wantsJson(request)
-        ? Response.json({ ok: false, error: msg }, { status: 401, headers: apiJsonHeaders() })
-        : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(fallbackRedirect)}`, { error: msg }),
-    };
+  const loaded = await loadHandlerSession(request, deps);
+  if (loaded.expired || !loaded.session) {
+    const msg = loaded.expired
+      ? "Your Vercel sign-in expired. Please sign in again."
+      : "Sign in is required to perform this action.";
+    const response = wantsJson(request)
+      ? Response.json({ ok: false, error: msg }, { status: 401, headers: apiJsonHeaders() })
+      : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(fallbackRedirect)}`, { error: msg });
+    return { ok: false, response: withOptionalCookie(response, loaded.setCookie) };
   }
 
-  const isJson = (request.headers.get("content-type") ?? "").toLowerCase().includes("application/json");
   const csrfCandidate = body._csrf || request.headers.get("x-csrf-token");
-  if (!isJson && !verifyCsrfToken(session, csrfCandidate)) {
-    const msg = "Invalid or expired form token. Please reload the page and try again.";
+  if (!verifyCsrfToken(loaded.session, csrfCandidate)) {
+    const msg = "Invalid or missing CSRF token. Please reload the page and try again.";
     return {
       ok: false,
-      response: wantsJson(request)
-        ? Response.json({ ok: false, error: msg }, { status: 403, headers: apiJsonHeaders() })
-        : redirectWithFlash(fallbackRedirect, { error: msg }),
+      response: withOptionalCookie(
+        wantsJson(request)
+          ? Response.json({ ok: false, error: msg }, { status: 403, headers: apiJsonHeaders() })
+          : redirectWithFlash(fallbackRedirect, { error: msg }),
+        loaded.setCookie,
+      ),
     };
   }
 
-  return { ok: true, session };
+  return { ok: true, session: loaded.session, setCookie: loaded.setCookie };
+}
+
+function forbidWrite(request: Request, fallbackRedirect: string, msg: string, setCookie?: string): Response {
+  const response = wantsJson(request)
+    ? Response.json({ ok: false, error: msg }, { status: 403, headers: apiJsonHeaders() })
+    : redirectWithFlash(fallbackRedirect, { error: msg });
+  return withOptionalCookie(response, setCookie);
 }
 
 async function renderAiConsciousnessBase(sitePath: string): Promise<{ html: string; rendered: boolean } | null> {
@@ -154,11 +196,10 @@ async function renderAiConsciousnessBase(sitePath: string): Promise<{ html: stri
 
 export async function handleHomePage(request: Request, method: "GET" | "HEAD", deps: HandlerDeps = {}): Promise<Response> {
   const store = deps.store ?? getTopicStore();
-  const [topics, data] = await Promise.all([store.listTopics(), loadData(null)]);
+  const [topics, data, loaded] = await Promise.all([store.listTopics(), loadData(null), loadHandlerSession(request, deps)]);
   const rounds = listRounds(data.discourse);
-  const session = readSessionFromRequest(request);
-  const publicSession = toPublicSessionView(session);
-  const csrfToken = session ? createCsrfToken(session) : undefined;
+  const publicSession = toPublicSessionView(loaded.session);
+  const csrfToken = loaded.session ? createCsrfToken(loaded.session) : undefined;
   const flash = flashFromUrl(request);
 
   const html = renderTopicIndexPage({
@@ -170,12 +211,15 @@ export async function handleHomePage(request: Request, method: "GET" | "HEAD", d
     flash,
   });
 
-  const headers = interactivePageHeaders({
-    includeAnchorRedirect: true,
-    includeFormScript: true,
-    authenticated: publicSession.authenticated,
-    noStore: Boolean(flash),
-  });
+  const headers = new Headers(
+    interactivePageHeaders({
+      includeAnchorRedirect: true,
+      includeFormScript: true,
+      authenticated: publicSession.authenticated,
+      noStore: Boolean(flash) || Boolean(loaded.setCookie),
+    }),
+  );
+  if (loaded.setCookie) headers.append("set-cookie", loaded.setCookie);
   return method === "HEAD" ? new Response(null, { headers }) : new Response(html, { headers });
 }
 
@@ -187,14 +231,13 @@ export async function handleTopicPage(
 ): Promise<Response> {
   const slug = normalizeSlug(rawSlug);
   const store = deps.store ?? getTopicStore();
-  const [allTopics, topic] = await Promise.all([store.listTopics(), store.getTopic(slug)]);
+  const [allTopics, topic, loaded] = await Promise.all([store.listTopics(), store.getTopic(slug), loadHandlerSession(request, deps)]);
   if (!topic) {
     return new Response("Topic not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
   }
 
-  const session = readSessionFromRequest(request);
-  const publicSession = toPublicSessionView(session);
-  const csrfToken = session ? createCsrfToken(session) : undefined;
+  const publicSession = toPublicSessionView(loaded.session);
+  const csrfToken = loaded.session ? createCsrfToken(loaded.session) : undefined;
   const flash = flashFromUrl(request);
 
   if (slug === "ai-consciousness") {
@@ -210,12 +253,15 @@ export async function handleTopicPage(
       flash,
       includeWorkbench: true,
     });
-    const headers = interactivePageHeaders({
-      includeAnchorRedirect: true,
-      includeFormScript: true,
-      authenticated: publicSession.authenticated,
-      noStore: Boolean(flash) || !base.rendered,
-    });
+    const headers = new Headers(
+      interactivePageHeaders({
+        includeAnchorRedirect: true,
+        includeFormScript: true,
+        authenticated: publicSession.authenticated,
+        noStore: Boolean(flash) || !base.rendered || Boolean(loaded.setCookie),
+      }),
+    );
+    if (loaded.setCookie) headers.append("set-cookie", loaded.setCookie);
     return method === "HEAD" ? new Response(null, { headers }) : new Response(html, { headers });
   }
 
@@ -226,12 +272,15 @@ export async function handleTopicPage(
     csrfToken,
     flash,
   });
-  const headers = interactivePageHeaders({
-    includeAnchorRedirect: false,
-    includeFormScript: true,
-    authenticated: publicSession.authenticated,
-    noStore: Boolean(flash),
-  });
+  const headers = new Headers(
+    interactivePageHeaders({
+      includeAnchorRedirect: false,
+      includeFormScript: true,
+      authenticated: publicSession.authenticated,
+      noStore: Boolean(flash) || Boolean(loaded.setCookie),
+    }),
+  );
+  if (loaded.setCookie) headers.append("set-cookie", loaded.setCookie);
   return method === "HEAD" ? new Response(null, { headers }) : new Response(html, { headers });
 }
 
@@ -246,10 +295,9 @@ export async function handleCorpusSubPage(
     return new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
   }
   const store = deps.store ?? getTopicStore();
-  const allTopics = await store.listTopics();
-  const session = readSessionFromRequest(request);
-  const publicSession = toPublicSessionView(session);
-  const csrfToken = session ? createCsrfToken(session) : undefined;
+  const [allTopics, loaded] = await Promise.all([store.listTopics(), loadHandlerSession(request, deps)]);
+  const publicSession = toPublicSessionView(loaded.session);
+  const csrfToken = loaded.session ? createCsrfToken(loaded.session) : undefined;
 
   const html = decorateAiConsciousnessHtml({
     baseHtml: base.html,
@@ -259,12 +307,15 @@ export async function handleCorpusSubPage(
     csrfToken,
     includeWorkbench: false,
   });
-  const headers = interactivePageHeaders({
-    includeAnchorRedirect: false,
-    includeFormScript: false,
-    authenticated: publicSession.authenticated,
-    noStore: !base.rendered,
-  });
+  const headers = new Headers(
+    interactivePageHeaders({
+      includeAnchorRedirect: false,
+      includeFormScript: false,
+      authenticated: publicSession.authenticated,
+      noStore: !base.rendered || Boolean(loaded.setCookie),
+    }),
+  );
+  if (loaded.setCookie) headers.append("set-cookie", loaded.setCookie);
   return method === "HEAD" ? new Response(null, { headers }) : new Response(html, { headers });
 }
 
@@ -274,10 +325,9 @@ export async function handleCorpusSubPage(
 
 export async function handleAuthPage(request: Request, deps: HandlerDeps = {}): Promise<Response> {
   const store = deps.store ?? getTopicStore();
-  const allTopics = await store.listTopics();
-  const session = readSessionFromRequest(request);
-  const publicSession = toPublicSessionView(session);
-  const csrfToken = session ? createCsrfToken(session) : undefined;
+  const [allTopics, loaded] = await Promise.all([store.listTopics(), loadHandlerSession(request, deps)]);
+  const publicSession = toPublicSessionView(loaded.session);
+  const csrfToken = loaded.session ? createCsrfToken(loaded.session) : undefined;
   const u = new URL(request.url);
   const returnTo = safeReturnTo(u.searchParams.get("returnTo"));
   const oauth = getVercelOAuthConfig();
@@ -293,33 +343,39 @@ export async function handleAuthPage(request: Request, deps: HandlerDeps = {}): 
     encryptionConfigured: isSessionEncryptionConfigured(),
     flash: flashFromUrl(request),
   });
-  const headers = interactivePageHeaders({
-    includeFormScript: true,
-    authenticated: publicSession.authenticated,
-    noStore: true,
-  });
+  const headers = new Headers(
+    interactivePageHeaders({
+      includeFormScript: true,
+      authenticated: publicSession.authenticated,
+      noStore: true,
+    }),
+  );
+  if (loaded.setCookie) headers.append("set-cookie", loaded.setCookie);
   return new Response(html, { headers });
 }
 
-export function handleSessionJson(request: Request): Response {
-  const session = readSessionFromRequest(request);
-  const pub = toPublicSessionView(session);
+export async function handleSessionJson(request: Request, deps: HandlerDeps = {}): Promise<Response> {
+  const loaded = await loadHandlerSession(request, deps);
+  const pub = toPublicSessionView(loaded.session);
   const oauth = getVercelOAuthConfig();
+  const headers = new Headers(apiJsonHeaders());
+  if (loaded.setCookie) headers.append("set-cookie", loaded.setCookie);
   return Response.json(
     {
       ...pub,
+      expired: loaded.expired || undefined,
       providers: {
         vercelOAuth: oauth.enabled,
         byoApiKey: true,
         ownerMode: ownerModeStatus().enabled,
       },
     },
-    { headers: apiJsonHeaders() },
+    { headers },
   );
 }
 
-export async function handleApiKeySignIn(request: Request): Promise<Response> {
-  if (!isSameOriginRequest(request)) {
+export async function handleApiKeySignIn(request: Request, deps: HandlerDeps = {}): Promise<Response> {
+  if (mutationOriginRejected(request)) {
     return Response.json({ ok: false, error: "Cross-origin sign-in rejected." }, { status: 403, headers: apiJsonHeaders() });
   }
   const body = await parseBody(request);
@@ -336,6 +392,18 @@ export async function handleApiKeySignIn(request: Request): Promise<Response> {
     return wantsJson(request)
       ? Response.json({ ok: false, error: check.error }, { status: 400, headers: apiJsonHeaders() })
       : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(returnTo)}`, { error: check.error });
+  }
+
+  const verified = await verifyGatewayApiKeyAgainstGateway(check.key, body.teamIdOrSlug, {
+    fetchFn: deps.gatewayFetchFn,
+    verifyApiKey: deps.verifyApiKey,
+  });
+  if (!verified.ok) {
+    const status = verified.status ?? 401;
+    const error = verified.error ?? "Vercel AI Gateway rejected this API key.";
+    return wantsJson(request)
+      ? Response.json({ ok: false, error }, { status, headers: apiJsonHeaders() })
+      : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(returnTo)}`, { error });
   }
 
   const session = createApiKeySession({
@@ -355,7 +423,7 @@ export async function handleApiKeySignIn(request: Request): Promise<Response> {
 }
 
 export async function handleOwnerSignIn(request: Request): Promise<Response> {
-  if (!isSameOriginRequest(request)) {
+  if (mutationOriginRejected(request)) {
     return Response.json({ ok: false, error: "Cross-origin sign-in rejected." }, { status: 403, headers: apiJsonHeaders() });
   }
   const body = await parseBody(request);
@@ -424,12 +492,22 @@ export async function handleVercelOAuthCallback(request: Request, deps: HandlerD
   }
 }
 
-export async function handleLogout(request: Request): Promise<Response> {
-  if (!isSameOriginRequest(request)) {
+export async function handleLogout(request: Request, deps: HandlerDeps = {}): Promise<Response> {
+  if (mutationOriginRejected(request)) {
     return Response.json({ ok: false, error: "Cross-origin sign-out rejected." }, { status: 403, headers: apiJsonHeaders() });
   }
   const body = await parseBody(request);
   const returnTo = safeReturnTo(body.returnTo);
+  const loaded = await loadHandlerSession(request, deps);
+  if (loaded.session) {
+    const csrfCandidate = body._csrf || request.headers.get("x-csrf-token");
+    if (!verifyCsrfToken(loaded.session, csrfCandidate)) {
+      const msg = "Invalid or missing CSRF token. Please reload the page and try again.";
+      return wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 403, headers: apiJsonHeaders() })
+        : redirectWithFlash(returnTo, { error: msg });
+    }
+  }
   const cookie = clearSessionCookie(request);
   if (wantsJson(request)) {
     return Response.json({ ok: true, authenticated: false }, { headers: { ...apiJsonHeaders(), "set-cookie": cookie } });
@@ -456,17 +534,23 @@ export async function handleGetTopicJson(slug: string, deps: HandlerDeps = {}): 
 
 export async function handleCreateTopic(request: Request, deps: HandlerDeps = {}): Promise<Response> {
   const body = await parseBody(request);
-  const auth = requireAuthenticatedMutation(request, body, "/");
+  const auth = await requireAuthenticatedMutation(request, body, "/", deps);
   if (!auth.ok) return auth.response;
+  if (!canWriteSharedStore(auth.session)) {
+    return forbidWrite(request, "/", "Only Owner Mode or an allow-listed editor can create topics.", auth.setCookie);
+  }
 
   const title = (body.title ?? "").trim();
   const subtitle = (body.subtitle ?? "").trim();
   const description = (body.description ?? "").trim();
   if (title.length < 2 || subtitle.length < 4 || description.length < 8) {
     const msg = "Title, subtitle, and description are required.";
-    return wantsJson(request)
-      ? Response.json({ ok: false, error: msg }, { status: 400, headers: apiJsonHeaders() })
-      : redirectWithFlash("/#new-topic", { error: msg });
+    return withOptionalCookie(
+      wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 400, headers: apiJsonHeaders() })
+        : redirectWithFlash("/#new-topic", { error: msg }),
+      auth.setCookie,
+    );
   }
 
   const accentRaw = (body.accent ?? "amber").trim() as TopicAccent;
@@ -493,192 +577,276 @@ export async function handleCreateTopic(request: Request, deps: HandlerDeps = {}
       categories,
     });
     if (wantsJson(request)) {
-      return Response.json({ ok: true, topic: created }, { status: 201, headers: apiJsonHeaders() });
+      return withOptionalCookie(Response.json({ ok: true, topic: created }, { status: 201, headers: apiJsonHeaders() }), auth.setCookie);
     }
-    return redirectWithFlash(`/topics/${created.slug}`, {
-      notice: `Created topic “${created.title}”. Run live X exploration or insert an X post to populate it.`,
-    });
+    return redirectWithFlash(
+      `/topics/${created.slug}`,
+      { notice: `Created topic “${created.title}”. Run live X exploration or insert an X post to populate it.` },
+      auth.setCookie ? { "set-cookie": auth.setCookie } : undefined,
+    );
   } catch (error) {
     const msg = (error as Error).message;
-    return wantsJson(request)
-      ? Response.json({ ok: false, error: msg }, { status: 400, headers: apiJsonHeaders() })
-      : redirectWithFlash("/#new-topic", { error: msg });
+    return withOptionalCookie(
+      wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 400, headers: apiJsonHeaders() })
+        : redirectWithFlash("/#new-topic", { error: msg }),
+      auth.setCookie,
+    );
   }
+}
+
+async function requireTopicMutation(
+  request: Request,
+  slug: string,
+  deps: HandlerDeps,
+): Promise<
+  | { ok: true; session: AuthSession; setCookie?: string; body: Record<string, string>; fallback: string }
+  | { ok: false; response: Response }
+> {
+  const fallback = `/topics/${slug}#workbench`;
+  const body = await parseBody(request);
+  const auth = await requireAuthenticatedMutation(request, body, fallback, deps);
+  if (!auth.ok) return auth;
+  if (!canMutateTopic(auth.session, slug)) {
+    const msg =
+      slug === "ai-consciousness"
+        ? "The AI Consciousness topic is read-only except in Owner Mode."
+        : "Only Owner Mode or an allow-listed editor can update shared topics.";
+    return { ok: false, response: forbidWrite(request, fallback, msg, auth.setCookie) };
+  }
+  return { ok: true, session: auth.session, setCookie: auth.setCookie, body, fallback };
 }
 
 export async function handleExploreTopic(request: Request, rawSlug: string, deps: HandlerDeps = {}): Promise<Response> {
   const slug = normalizeSlug(rawSlug);
-  const fallback = `/topics/${slug}#workbench`;
-  const body = await parseBody(request);
-  const auth = requireAuthenticatedMutation(request, body, fallback);
-  if (!auth.ok) return auth.response;
+  const gate = await requireTopicMutation(request, slug, deps);
+  if (!gate.ok) return gate.response;
 
-  const credential = resolveGatewayCredential(auth.session);
+  const credential = resolveGatewayCredential(gate.session);
   if (!credential) {
     const msg = "No Vercel AI Gateway credential is active for your session. Sign in with an AI Gateway key or Vercel OAuth.";
-    return wantsJson(request)
-      ? Response.json({ ok: false, error: msg }, { status: 403, headers: apiJsonHeaders() })
-      : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(fallback)}`, { error: msg });
+    return withOptionalCookie(
+      wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 403, headers: apiJsonHeaders() })
+        : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(gate.fallback)}`, { error: msg }),
+      gate.setCookie,
+    );
   }
 
   const store = deps.store ?? getTopicStore();
   const topic = await store.getTopic(slug);
   if (!topic) {
     const msg = "Topic not found.";
-    return wantsJson(request)
-      ? Response.json({ ok: false, error: msg }, { status: 404, headers: apiJsonHeaders() })
-      : redirectWithFlash("/", { error: msg });
+    return withOptionalCookie(
+      wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 404, headers: apiJsonHeaders() })
+        : redirectWithFlash("/", { error: msg }),
+      gate.setCookie,
+    );
   }
 
   try {
     const result = await exploreTopicOnX({
       topic,
-      model: body.model,
-      focusQuery: body.focusQuery,
-      fromDate: body.fromDate || undefined,
-      toDate: body.toDate || undefined,
+      model: gate.body.model,
+      focusQuery: gate.body.focusQuery,
+      fromDate: gate.body.fromDate || undefined,
+      toDate: gate.body.toDate || undefined,
       credential,
-      triggeredBy: auth.session.displayName,
+      triggeredBy: gate.session.displayName,
       runner: deps.runner,
     });
-    const saved = await store.saveTopic(result.topic);
+    const saved = await persistTopicDelta(store, slug, {
+      newCategories: result.newCategories,
+      newPosts: result.newPosts,
+      editorialSynthesis: result.editorialSynthesis,
+      run: result.run,
+    });
     if (wantsJson(request)) {
-      return Response.json(
-        {
-          ok: true,
-          topic: saved,
-          run: result.run,
-          postsAdded: result.postsAdded,
-          categoriesCreated: result.categoriesCreated,
-          sourcesCount: result.sourcesCount,
-          model: result.model,
-        },
-        { headers: apiJsonHeaders() },
+      return withOptionalCookie(
+        Response.json(
+          {
+            ok: true,
+            topic: saved.topic,
+            run: result.run,
+            postsAdded: saved.postsAdded,
+            categoriesCreated: saved.categoriesCreated,
+            sourcesCount: result.sourcesCount,
+            model: result.model,
+          },
+          { headers: apiJsonHeaders() },
+        ),
+        gate.setCookie,
       );
     }
-    return redirectWithFlash(`/topics/${saved.slug}`, {
-      notice: `X exploration complete (${result.model}): added ${result.postsAdded} post${result.postsAdded === 1 ? "" : "s"}, created ${result.categoriesCreated} new categor${result.categoriesCreated === 1 ? "y" : "ies"} (${result.sourcesCount} X citations).`,
-    });
+    return redirectWithFlash(
+      `/topics/${saved.topic.slug}`,
+      {
+        notice: `X exploration complete (${result.model}): added ${saved.postsAdded} post${saved.postsAdded === 1 ? "" : "s"}, created ${saved.categoriesCreated} new categor${saved.categoriesCreated === 1 ? "y" : "ies"} (${result.sourcesCount} X citations).`,
+      },
+      gate.setCookie ? { "set-cookie": gate.setCookie } : undefined,
+    );
   } catch (error) {
     const msg = `Exploration failed: ${(error as Error).message}`;
-    return wantsJson(request)
-      ? Response.json({ ok: false, error: msg }, { status: 502, headers: apiJsonHeaders() })
-      : redirectWithFlash(fallback, { error: msg });
+    return withOptionalCookie(
+      wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 502, headers: apiJsonHeaders() })
+        : redirectWithFlash(gate.fallback, { error: msg }),
+      gate.setCookie,
+    );
   }
 }
 
 export async function handleInsertPost(request: Request, rawSlug: string, deps: HandlerDeps = {}): Promise<Response> {
   const slug = normalizeSlug(rawSlug);
-  const fallback = `/topics/${slug}#workbench`;
-  const body = await parseBody(request);
-  const auth = requireAuthenticatedMutation(request, body, fallback);
-  if (!auth.ok) return auth.response;
+  const gate = await requireTopicMutation(request, slug, deps);
+  if (!gate.ok) return gate.response;
 
-  const credential = resolveGatewayCredential(auth.session);
+  const credential = resolveGatewayCredential(gate.session);
   if (!credential) {
     const msg = "No Vercel AI Gateway credential is active for your session.";
-    return wantsJson(request)
-      ? Response.json({ ok: false, error: msg }, { status: 403, headers: apiJsonHeaders() })
-      : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(fallback)}`, { error: msg });
+    return withOptionalCookie(
+      wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 403, headers: apiJsonHeaders() })
+        : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(gate.fallback)}`, { error: msg }),
+      gate.setCookie,
+    );
   }
 
   const store = deps.store ?? getTopicStore();
   const topic = await store.getTopic(slug);
   if (!topic) {
     const msg = "Topic not found.";
-    return wantsJson(request)
-      ? Response.json({ ok: false, error: msg }, { status: 404, headers: apiJsonHeaders() })
-      : redirectWithFlash("/", { error: msg });
+    return withOptionalCookie(
+      wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 404, headers: apiJsonHeaders() })
+        : redirectWithFlash("/", { error: msg }),
+      gate.setCookie,
+    );
   }
 
   try {
     const result = await insertXPostIntoTopic({
       topic,
-      postUrlOrId: body.postUrl ?? body.postUrlOrId ?? "",
-      userNote: body.userNote,
-      categoryHint: body.categoryHint,
-      model: body.model,
+      postUrlOrId: gate.body.postUrl ?? gate.body.postUrlOrId ?? "",
+      userNote: gate.body.userNote,
+      categoryHint: gate.body.categoryHint,
+      model: gate.body.model,
       credential,
-      triggeredBy: auth.session.displayName,
+      triggeredBy: gate.session.displayName,
       runner: deps.runner,
     });
-    const saved = await store.saveTopic(result.topic);
+    const saved = await persistTopicDelta(store, slug, {
+      newCategories: result.newCategories,
+      newPosts: result.newPosts,
+      run: result.run,
+    });
+    const inserted = saved.topic.posts.find((p) => p.id === result.post.id) ?? result.post;
     if (wantsJson(request)) {
-      return Response.json(
-        {
-          ok: true,
-          topic: saved,
-          post: result.post,
-          run: result.run,
-          postsAdded: result.postsAdded,
-          categoriesCreated: result.categoriesCreated,
-        },
-        { status: 201, headers: apiJsonHeaders() },
+      return withOptionalCookie(
+        Response.json(
+          {
+            ok: true,
+            topic: saved.topic,
+            post: inserted,
+            run: result.run,
+            postsAdded: saved.postsAdded,
+            categoriesCreated: saved.categoriesCreated,
+          },
+          { status: 201, headers: apiJsonHeaders() },
+        ),
+        gate.setCookie,
       );
     }
-    return redirectWithFlash(`/topics/${saved.slug}#cat-${result.post.categoryId}`, {
-      notice: `Categorized @${result.post.authorHandle} into “${result.post.categoryId}”${result.categoriesCreated ? " (new category created)" : ""}.`,
-    });
+    return redirectWithFlash(
+      `/topics/${saved.topic.slug}#cat-${inserted.categoryId}`,
+      {
+        notice: `Categorized @${inserted.authorHandle} into “${inserted.categoryId}”${saved.categoriesCreated ? " (new category created)" : ""}.`,
+      },
+      gate.setCookie ? { "set-cookie": gate.setCookie } : undefined,
+    );
   } catch (error) {
     const msg = (error as Error).message;
-    return wantsJson(request)
-      ? Response.json({ ok: false, error: msg }, { status: 400, headers: apiJsonHeaders() })
-      : redirectWithFlash(fallback, { error: msg });
+    return withOptionalCookie(
+      wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 400, headers: apiJsonHeaders() })
+        : redirectWithFlash(gate.fallback, { error: msg }),
+      gate.setCookie,
+    );
   }
 }
 
 export async function handleRecategorizeTopic(request: Request, rawSlug: string, deps: HandlerDeps = {}): Promise<Response> {
   const slug = normalizeSlug(rawSlug);
-  const fallback = `/topics/${slug}#workbench`;
-  const body = await parseBody(request);
-  const auth = requireAuthenticatedMutation(request, body, fallback);
-  if (!auth.ok) return auth.response;
+  const gate = await requireTopicMutation(request, slug, deps);
+  if (!gate.ok) return gate.response;
 
-  const credential = resolveGatewayCredential(auth.session);
+  const credential = resolveGatewayCredential(gate.session);
   if (!credential) {
     const msg = "No Vercel AI Gateway credential is active for your session.";
-    return wantsJson(request)
-      ? Response.json({ ok: false, error: msg }, { status: 403, headers: apiJsonHeaders() })
-      : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(fallback)}`, { error: msg });
+    return withOptionalCookie(
+      wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 403, headers: apiJsonHeaders() })
+        : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(gate.fallback)}`, { error: msg }),
+      gate.setCookie,
+    );
   }
 
   const store = deps.store ?? getTopicStore();
   const topic = await store.getTopic(slug);
   if (!topic) {
     const msg = "Topic not found.";
-    return wantsJson(request)
-      ? Response.json({ ok: false, error: msg }, { status: 404, headers: apiJsonHeaders() })
-      : redirectWithFlash("/", { error: msg });
+    return withOptionalCookie(
+      wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 404, headers: apiJsonHeaders() })
+        : redirectWithFlash("/", { error: msg }),
+      gate.setCookie,
+    );
   }
 
   try {
     const result = await recategorizeTopic({
       topic,
-      model: body.model,
+      model: gate.body.model,
       credential,
-      triggeredBy: auth.session.displayName,
+      triggeredBy: gate.session.displayName,
       runner: deps.runner,
     });
-    const saved = await store.saveTopic(result.topic);
+    const saved = await persistTopicDelta(store, slug, {
+      newCategories: result.newCategories,
+      postPatches: result.postPatches,
+      editorialSynthesis: result.editorialSynthesis,
+      run: result.run,
+    });
     if (wantsJson(request)) {
-      return Response.json(
-        {
-          ok: true,
-          topic: saved,
-          run: result.run,
-          categoriesCreated: result.categoriesCreated,
-          model: result.model,
-        },
-        { headers: apiJsonHeaders() },
+      return withOptionalCookie(
+        Response.json(
+          {
+            ok: true,
+            topic: saved.topic,
+            run: result.run,
+            categoriesCreated: saved.categoriesCreated,
+            model: result.model,
+          },
+          { headers: apiJsonHeaders() },
+        ),
+        gate.setCookie,
       );
     }
-    return redirectWithFlash(`/topics/${saved.slug}`, {
-      notice: `Recategorized ${saved.posts.length} posts with ${result.model}${result.categoriesCreated ? ` (+${result.categoriesCreated} new categories)` : ""}.`,
-    });
+    return redirectWithFlash(
+      `/topics/${saved.topic.slug}`,
+      {
+        notice: `Recategorized ${saved.topic.posts.length} posts with ${result.model}${saved.categoriesCreated ? ` (+${saved.categoriesCreated} new categories)` : ""}.`,
+      },
+      gate.setCookie ? { "set-cookie": gate.setCookie } : undefined,
+    );
   } catch (error) {
     const msg = (error as Error).message;
-    return wantsJson(request)
-      ? Response.json({ ok: false, error: msg }, { status: 400, headers: apiJsonHeaders() })
-      : redirectWithFlash(fallback, { error: msg });
+    return withOptionalCookie(
+      wantsJson(request)
+        ? Response.json({ ok: false, error: msg }, { status: 400, headers: apiJsonHeaders() })
+        : redirectWithFlash(gate.fallback, { error: msg }),
+      gate.setCookie,
+    );
   }
 }

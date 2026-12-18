@@ -113,6 +113,7 @@ export const TopicRecordSchema = z.object({
   runs: z.array(ExplorationRunSchema),
   createdAt: z.string(),
   updatedAt: z.string(),
+  revision: z.number().int().min(0).default(0),
 });
 export type TopicRecord = z.infer<typeof TopicRecordSchema>;
 

@@ -3,7 +3,7 @@
 An [eve](https://github.com/vercel/eve) app that serves a **multi-topic X-discourse explorer** alongside the deployment-rendered **AI Consciousness** corpus (577 English posts from 490 authors, 24 Sep – 20 Oct 2026; see [Corpus](#corpus)).
 
 - **Public read-only pages** — anyone can read the topic index (`/`), dedicated topic pages (`/topics/ai-consciousness`, `/topics/jepa`, `/topics/:slug`), AI Consciousness round archives (`/rounds/:n`, `/topics/ai-consciousness/rounds/:n`), and methods (`/about`).
-- **Sign-in gated updates** — `/auth` gates adding new topics, running live X Search exploration sweeps, inserting specific X posts, and recategorizing posts.
+- **Sign-in gated updates** — `/auth` authenticates visitors. Shared-store writes (creating topics, exploring, inserting posts, recategorizing) require Owner Mode or an allow-listed editor. `ai-consciousness` is immutable except in Owner Mode.
 - **Offline corpus integrity preserved** — the GitHub deployment renderer still never classifies or alters `data/discourse.json`; on-demand X exploration runs only when explicitly triggered by a signed-in user and stores dynamic topic data separately.
 
 ## Multi-topic Explorer, Sign-In & Live X Workflow
@@ -18,10 +18,10 @@ An [eve](https://github.com/vercel/eve) app that serves a **multi-topic X-discou
 | `GET /topics/:slug` | Public | Dedicated page for any newly added topic |
 | `GET /rounds/:n`, `GET /about` | Public | Preserved AI Consciousness per-round archive pages and methods/caveats |
 | `GET /auth` (`/signin`), `GET /api/auth/session` | Public | Sign-in UI and redacted session status JSON (never exposes tokens/keys) |
-| `POST /topics` (`POST /api/topics`) | Signed in | Create a new structured topic page |
-| `POST /topics/:slug/explore` (`POST /api/topics/:slug/explore`) | Signed in | Live X exploration via `xai.tools.xSearch()` + LLM categorization (existing or emergent categories) |
-| `POST /topics/:slug/posts` (`POST /api/topics/:slug/posts`) | Signed in | Insert a specific X post URL or status ID with optional note & category hint |
-| `POST /topics/:slug/recategorize` (`POST /api/topics/:slug/recategorize`) | Signed in | Re-run LLM categorization & synthesis across all posts in a topic |
+| `POST /topics` (`POST /api/topics`) | Owner or allow-listed editor | Create a new structured topic page |
+| `POST /topics/:slug/explore` (`POST /api/topics/:slug/explore`) | Owner or allow-listed editor | Live X exploration via `xai.tools.xSearch()` + LLM categorization (existing or emergent categories). `ai-consciousness` is Owner-only. |
+| `POST /topics/:slug/posts` (`POST /api/topics/:slug/posts`) | Owner or allow-listed editor | Insert a specific X post URL or status ID with optional note & category hint. `ai-consciousness` is Owner-only. |
+| `POST /topics/:slug/recategorize` (`POST /api/topics/:slug/recategorize`) | Owner or allow-listed editor | Re-run LLM categorization & synthesis across all posts in a topic. `ai-consciousness` is Owner-only. |
 
 ### Sign-in & Vercel AI Gateway Credentials
 
@@ -30,8 +30,10 @@ Sessions are stored in an **AES-256-GCM encrypted `HttpOnly; SameSite=Lax` cooki
 Three sign-in modes are supported out of the box:
 
 1. **Sign in with Vercel (OAuth 2.0 + OIDC + PKCE `S256`)** — activates automatically when `VERCEL_OAUTH_CLIENT_ID` and `VERCEL_OAUTH_CLIENT_SECRET` are set (`/auth/vercel/start` → `/auth/vercel/callback`). Configure `VERCEL_OAUTH_SCOPES` when `AI Gateway | Use` beta access is enabled on your Vercel App.
-2. **Bring Your Own `AI_GATEWAY_API_KEY`** — lets any signed-in user supply their own Vercel AI Gateway key (`POST /auth/api-key`), sealed inside their encrypted `HttpOnly` session cookie so their runs bill to their own key.
-3. **Owner Mode** — enabled via `OWNER_PASSCODE` (timing-safe verified) or automatically in local `eve dev` (`EVE_DEV=1`), falling back to the deployment's own `VERCEL_OIDC_TOKEN` or `AI_GATEWAY_API_KEY`.
+2. **Bring Your Own `AI_GATEWAY_API_KEY`** — lets a visitor supply their own Vercel AI Gateway key (`POST /auth/api-key`). The key is verified against Vercel AI Gateway (`GET /v1/credits`) before a session is issued, then sealed inside the encrypted `HttpOnly` session cookie. Authentication does not grant shared-store write access.
+3. **Owner Mode** — enabled via `OWNER_PASSCODE` (timing-safe verified). Passcode-less local Owner Mode is allowed only in non-production local `eve dev` (`EVE_DEV=1`) and is impossible when `VERCEL=1` or `NODE_ENV=production`. Owner sessions fall back to the deployment's own `VERCEL_OIDC_TOKEN` or `AI_GATEWAY_API_KEY`.
+
+Write authorization is separate from sign-in. `ALLOWED_EDITOR_EMAILS` and `ALLOWED_VERCEL_USER_IDS` grant shared-store edits to selected Vercel OAuth users. Mutating requests must present a matching `Origin` or `Referer` and a CSRF token (`_csrf` form field or `x-csrf-token` header), including JSON APIs.
 
 ### Live X Search & Categorization
 
@@ -186,6 +188,9 @@ Without Blob credentials, renders go to `.eve/rendered/`.
 | `VERCEL_OAUTH_SCOPES` | optional | OAuth scopes requested by Sign in with Vercel (default `openid profile email`; add the `AI Gateway | Use` scope when beta access is granted). |
 | `VERCEL_OAUTH_REDIRECT_URI` | optional | Explicit callback URL override (defaults to `<origin>/auth/vercel/callback`). |
 | `OWNER_PASSCODE` | Vercel (Production), optional **secret** | Enables Owner Mode sign-in on `/auth`, allowing authenticated owner sessions to fall back to the deployment's `VERCEL_OIDC_TOKEN` / `AI_GATEWAY_API_KEY`. |
+| `ALLOWED_EDITOR_EMAILS` | optional | Comma- or space-separated emails allowed to create topics and mutate seeded explorer topics such as `jepa`. Does not grant writes to `ai-consciousness`. |
+| `ALLOWED_VERCEL_USER_IDS` | optional | Comma- or space-separated Vercel user ids (`usr_…` or `vercel:usr_…`) with the same editor rights as `ALLOWED_EDITOR_EMAILS`. |
+| `PUBLIC_ORIGIN` | optional | Canonical public origin used for Origin/Referer checks (for example `https://cybernetics-log-jessearmand.vercel.app`). When unset, the request `Host` header is used; `x-forwarded-host` is ignored. |
 | `ALLOW_DEPLOYMENT_GATEWAY_FALLBACK` | optional | Set to `1` only if you want non-owner signed-in sessions (e.g. OAuth users before `AI Gateway | Use` scope is granted) to fall back to the deployment's own AI Gateway auth. |
 | `CATEGORIZATION_MODEL` | optional | Override model used for structured categorization (`Output.object`); defaults to the selected X explorer model (`spacexai/grok-4.7`). |
 | `TOPIC_STORE_DIR` | optional (local) | Override directory for local JSON topic persistence (default `.eve/topics/`). |

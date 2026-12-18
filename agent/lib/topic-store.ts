@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import seedAiConsciousness from "../../data/topics/ai-consciousness.json" with { type: "json" };
@@ -6,7 +6,19 @@ import seedJepa from "../../data/topics/jepa.json" with { type: "json" };
 
 import { BLOB_PREFIX, blobAccess } from "./config.ts";
 import { storeKind } from "./store.ts";
-import { isValidTopicSlug, normalizeSlug, TopicRecordSchema, type TopicAccent, type TopicCategory, type TopicRecord } from "./topics.ts";
+import {
+  isValidTopicSlug,
+  mergeTopicUpdate,
+  normalizeSlug,
+  TopicRecordSchema,
+  type EditorialSynthesis,
+  type ExplorationRun,
+  type PostStance,
+  type TopicAccent,
+  type TopicCategory,
+  type TopicPost,
+  type TopicRecord,
+} from "./topics.ts";
 
 /** Committed seed topics bundled into the build so fresh deployments always have AI Consciousness and JEPA. */
 export const SEED_TOPICS: readonly TopicRecord[] = [
@@ -24,13 +36,42 @@ export interface CreateTopicInput {
   readonly categories?: readonly Pick<TopicCategory, "name" | "description">[];
 }
 
+export interface TopicPostPatch {
+  readonly id: string;
+  readonly categoryId: string;
+  readonly stance: PostStance;
+  readonly xReactionSummary: string;
+  readonly authorRole?: string;
+}
+
+export interface TopicDelta {
+  readonly newCategories?: readonly TopicCategory[];
+  readonly newPosts?: readonly TopicPost[];
+  readonly postPatches?: readonly TopicPostPatch[];
+  readonly editorialSynthesis?: EditorialSynthesis;
+  readonly run: ExplorationRun;
+}
+
+export class TopicConflictError extends Error {
+  constructor(message = "Topic was updated concurrently.") {
+    super(message);
+    this.name = "TopicConflictError";
+  }
+}
+
+export interface SaveTopicOptions {
+  readonly expectedRevision?: number;
+}
+
 export interface TopicStore {
   readonly kind: "blob" | "local" | "memory";
   listTopics(): Promise<TopicRecord[]>;
   getTopic(slug: string): Promise<TopicRecord | null>;
-  saveTopic(topic: TopicRecord): Promise<TopicRecord>;
+  saveTopic(topic: TopicRecord, opts?: SaveTopicOptions): Promise<TopicRecord>;
   createTopic(input: CreateTopicInput): Promise<TopicRecord>;
 }
+
+const MAX_PERSIST_ATTEMPTS = 5;
 
 function defaultLocalDir(): string {
   return process.env.TOPIC_STORE_DIR?.trim() || path.join(process.cwd(), ".eve", "topics");
@@ -50,6 +91,10 @@ function sortTopics(topics: TopicRecord[]): TopicRecord[] {
     if (pb != null) return 1;
     return b.createdAt.localeCompare(a.createdAt);
   });
+}
+
+function withRevision(topic: TopicRecord, revision: number): TopicRecord {
+  return TopicRecordSchema.parse({ ...topic, revision });
 }
 
 function buildNewTopicRecord(input: CreateTopicInput): TopicRecord {
@@ -90,38 +135,129 @@ function buildNewTopicRecord(input: CreateTopicInput): TopicRecord {
     runs: [],
     createdAt: now,
     updatedAt: now,
+    revision: 0,
   });
 }
 
-const blobJsonPutOpts = () =>
+function applyDeltaToLatest(latest: TopicRecord, delta: TopicDelta): { topic: TopicRecord; postsAdded: number; categoriesCreated: number } {
+  if (delta.postPatches?.length) {
+    const patchById = new Map(delta.postPatches.map((p) => [p.id, p]));
+    const validCategoryIds = new Set([
+      ...latest.categories.map((c) => c.id),
+      ...(delta.newCategories ?? []).map((c) => c.id),
+    ]);
+    const patchedPosts = latest.posts.map((post) => {
+      const patch = patchById.get(post.id);
+      if (!patch) return post;
+      return {
+        ...post,
+        categoryId: validCategoryIds.has(patch.categoryId) ? patch.categoryId : post.categoryId,
+        stance: patch.stance,
+        xReactionSummary: patch.xReactionSummary,
+        authorRole: patch.authorRole ?? post.authorRole,
+      };
+    });
+    const merged = mergeTopicUpdate(latest, {
+      newCategories: delta.newCategories,
+      replacePosts: patchedPosts,
+      editorialSynthesis: delta.editorialSynthesis,
+      run: delta.run,
+    });
+    return merged;
+  }
+
+  return mergeTopicUpdate(latest, {
+    newCategories: delta.newCategories,
+    newPosts: delta.newPosts,
+    editorialSynthesis: delta.editorialSynthesis,
+    run: delta.run,
+  });
+}
+
+/**
+ * Re-reads the latest stored topic, merges the delta against that revision, and
+ * saves with optimistic concurrency. Retries a bounded number of times on conflict.
+ */
+export async function persistTopicDelta(
+  store: TopicStore,
+  slug: string,
+  delta: TopicDelta,
+): Promise<{ topic: TopicRecord; postsAdded: number; categoriesCreated: number }> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < MAX_PERSIST_ATTEMPTS; attempt += 1) {
+    const latest = await store.getTopic(slug);
+    if (!latest) throw new Error("Topic not found.");
+    const merged = applyDeltaToLatest(latest, delta);
+    try {
+      const saved = await store.saveTopic(merged.topic, { expectedRevision: latest.revision });
+      return { topic: saved, postsAdded: merged.postsAdded, categoriesCreated: merged.categoriesCreated };
+    } catch (error) {
+      lastError = error;
+      if (!(error instanceof TopicConflictError)) throw error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new TopicConflictError();
+}
+
+const blobJsonPutOpts = (ifMatch?: string) =>
   ({
     access: blobAccess(),
     contentType: "application/json; charset=utf-8",
     addRandomSuffix: false,
-    allowOverwrite: true,
+    allowOverwrite: Boolean(ifMatch),
     cacheControlMaxAge: 0,
+    ...(ifMatch ? { ifMatch } : {}),
   }) as const;
 
-async function blobGetJson<T>(key: string): Promise<T | null> {
+async function blobGetJsonWithEtag<T>(key: string): Promise<{ data: T; etag: string } | null> {
   try {
     const { get } = await import("@vercel/blob");
     const result = await get(`${BLOB_PREFIX}/${key}`, { access: blobAccess(), useCache: false });
     if (!result || !result.stream) return null;
     const text = await new Response(result.stream).text();
-    return JSON.parse(text) as T;
+    return { data: JSON.parse(text) as T, etag: result.blob.etag };
   } catch {
     return null;
   }
 }
 
-async function blobPutJson(key: string, data: unknown): Promise<void> {
+async function blobGetJson<T>(key: string): Promise<T | null> {
+  const loaded = await blobGetJsonWithEtag<T>(key);
+  return loaded?.data ?? null;
+}
+
+async function blobPutJson(key: string, data: unknown, ifMatch?: string): Promise<void> {
   const { put } = await import("@vercel/blob");
-  await put(`${BLOB_PREFIX}/${key}`, JSON.stringify(data, null, 2), blobJsonPutOpts());
+  await put(`${BLOB_PREFIX}/${key}`, JSON.stringify(data, null, 2), blobJsonPutOpts(ifMatch));
+}
+
+function isBlobConflict(error: unknown): boolean {
+  const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return message.includes("precondition") || message.includes("if-match") || message.includes("etag") || message.includes("conflict") || message.includes("already exists");
+}
+
+async function withLocalLock<T>(lockPath: string, fn: () => Promise<T>): Promise<T> {
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      const handle = await open(lockPath, "wx");
+      try {
+        return await fn();
+      } finally {
+        await handle.close();
+        await unlink(lockPath).catch(() => undefined);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  }
+  throw new TopicConflictError("Timed out waiting for the local topic write lock.");
 }
 
 /** Local filesystem TopicStore (backed by committed seeds + `.eve/topics/`). */
 export function createLocalTopicStore(dir: string = defaultLocalDir()): TopicStore {
   const fileFor = (slug: string) => path.join(dir, `${slug}.json`);
+  const lockFor = (slug: string) => path.join(dir, `${slug}.lock`);
 
   const readPersisted = async (slug: string): Promise<TopicRecord | null> => {
     try {
@@ -162,17 +298,25 @@ export function createLocalTopicStore(dir: string = defaultLocalDir()): TopicSto
       }
       return sortTopics([...bySlug.values()]);
     },
-    async saveTopic(topic) {
+    async saveTopic(topic, opts) {
       const validated = TopicRecordSchema.parse(topic);
       await mkdir(dir, { recursive: true });
-      await writeFile(fileFor(validated.slug), JSON.stringify(validated, null, 2), "utf8");
-      return validated;
+      return withLocalLock(lockFor(validated.slug), async () => {
+        const current = (await readPersisted(validated.slug)) ?? SEED_TOPICS.find((t) => t.slug === validated.slug) ?? null;
+        const currentRevision = current?.revision ?? 0;
+        if (opts?.expectedRevision != null && currentRevision !== opts.expectedRevision) {
+          throw new TopicConflictError();
+        }
+        const next = withRevision(validated, currentRevision + 1);
+        await writeFile(fileFor(next.slug), JSON.stringify(next, null, 2), "utf8");
+        return next;
+      });
     },
     async createTopic(input) {
       const record = buildNewTopicRecord(input);
       const existing = await this.getTopic(record.slug);
       if (existing) throw new Error(`Topic "${record.slug}" already exists.`);
-      return this.saveTopic(record);
+      return this.saveTopic(record, { expectedRevision: 0 });
     },
   };
 }
@@ -205,18 +349,31 @@ export function createBlobTopicStore(): TopicStore {
       const loaded = await Promise.all([...slugs].map((s) => this.getTopic(s)));
       return sortTopics(loaded.filter((t): t is TopicRecord => t !== null));
     },
-    async saveTopic(topic) {
+    async saveTopic(topic, opts) {
       const validated = TopicRecordSchema.parse(topic);
-      await blobPutJson(topicKey(validated.slug), validated);
-      const slugs = new Set<string>([...SEED_TOPICS.map((t) => t.slug), ...(await readIndexSlugs()), validated.slug]);
+      const existing = await blobGetJsonWithEtag<unknown>(topicKey(validated.slug));
+      const currentParsed = existing ? TopicRecordSchema.safeParse(existing.data) : null;
+      const current = currentParsed?.success ? currentParsed.data : SEED_TOPICS.find((t) => t.slug === validated.slug) ?? null;
+      const currentRevision = existing && currentParsed?.success ? currentParsed.data.revision : (current?.revision ?? 0);
+      if (opts?.expectedRevision != null && currentRevision !== opts.expectedRevision) {
+        throw new TopicConflictError();
+      }
+      const next = withRevision(validated, currentRevision + 1);
+      try {
+        await blobPutJson(topicKey(next.slug), next, existing?.etag);
+      } catch (error) {
+        if (isBlobConflict(error)) throw new TopicConflictError();
+        throw error;
+      }
+      const slugs = new Set<string>([...SEED_TOPICS.map((t) => t.slug), ...(await readIndexSlugs()), next.slug]);
       await blobPutJson(INDEX_KEY, { slugs: [...slugs], updatedAt: new Date().toISOString() });
-      return validated;
+      return next;
     },
     async createTopic(input) {
       const record = buildNewTopicRecord(input);
       const existing = await this.getTopic(record.slug);
       if (existing) throw new Error(`Topic "${record.slug}" already exists.`);
-      return this.saveTopic(record);
+      return this.saveTopic(record, { expectedRevision: 0 });
     },
   };
 }
@@ -224,7 +381,7 @@ export function createBlobTopicStore(): TopicStore {
 /** In-memory TopicStore (useful for fast, isolated unit tests). */
 export function createMemoryTopicStore(initial: readonly TopicRecord[] = SEED_TOPICS): TopicStore {
   const map = new Map<string, TopicRecord>();
-  for (const t of initial) map.set(t.slug, structuredClone(t));
+  for (const t of initial) map.set(t.slug, structuredClone(TopicRecordSchema.parse(t)));
 
   return {
     kind: "memory",
@@ -236,10 +393,16 @@ export function createMemoryTopicStore(initial: readonly TopicRecord[] = SEED_TO
     async listTopics() {
       return sortTopics([...map.values()].map((t) => structuredClone(t)));
     },
-    async saveTopic(topic) {
+    async saveTopic(topic, opts) {
       const validated = TopicRecordSchema.parse(topic);
-      map.set(validated.slug, structuredClone(validated));
-      return structuredClone(validated);
+      const current = map.get(validated.slug);
+      const currentRevision = current?.revision ?? 0;
+      if (opts?.expectedRevision != null && currentRevision !== opts.expectedRevision) {
+        throw new TopicConflictError();
+      }
+      const next = withRevision(validated, currentRevision + 1);
+      map.set(next.slug, structuredClone(next));
+      return structuredClone(next);
     },
     async createTopic(input) {
       const record = buildNewTopicRecord(input);

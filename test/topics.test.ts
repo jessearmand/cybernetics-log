@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 
-import { createApiKeySession, createCsrfToken, encodeSessionCookie } from "../agent/lib/auth.ts";
+import { createApiKeySession, createCsrfToken, createOwnerSession, encodeSessionCookie } from "../agent/lib/auth.ts";
 import {
   handleCreateTopic,
   handleExploreTopic,
@@ -15,8 +15,8 @@ import {
   handleRecategorizeTopic,
   handleTopicPage,
 } from "../agent/lib/http-handlers.ts";
-import { createLocalTopicStore, createMemoryTopicStore, SEED_TOPICS } from "../agent/lib/topic-store.ts";
-import { extractXStatusUrls, parseXPostInput } from "../agent/lib/topics.ts";
+import { createLocalTopicStore, createMemoryTopicStore, persistTopicDelta, SEED_TOPICS } from "../agent/lib/topic-store.ts";
+import { extractXStatusUrls, parseXPostInput, stanceBreakdown } from "../agent/lib/topics.ts";
 import { exploreTopicOnX, insertXPostIntoTopic, recategorizeTopic, type GatewayRunner } from "../agent/lib/x-explorer.ts";
 
 const savedEnv = { ...process.env };
@@ -35,6 +35,13 @@ afterEach(() => {
 
 function makeAuthCookie(apiKey = "vck_test_gateway_key_1234567890") {
   const session = createApiKeySession({ apiKey, displayName: "Jesse" });
+  const cookie = encodeSessionCookie(session).split(";")[0]!;
+  const csrf = createCsrfToken(session);
+  return { session, cookie, csrf };
+}
+
+function makeOwnerCookie() {
+  const session = createOwnerSession("Owner");
   const cookie = encodeSessionCookie(session).split(";")[0]!;
   const csrf = createCsrfToken(session);
   return { session, cookie, csrf };
@@ -428,13 +435,14 @@ test("http routes: public reads work anonymously; writes require sign-in; signed
   assert.equal(unauthForm.status, 303);
   assert.match(unauthForm.headers.get("location") ?? "", /^\/auth/);
 
-  // 3. Signed-in user can explore JEPA, insert a post, recategorize, and create a new topic
-  const { cookie, csrf } = makeAuthCookie("vck_secret_never_leak_987654321");
+  // 3. Owner can explore JEPA, insert a post, recategorize, and create a new topic
+  process.env.AI_GATEWAY_API_KEY = "vck_deployment_owner_key_123456";
+  const { cookie, csrf } = makeOwnerCookie();
 
   const exploreRes = await handleExploreTopic(
     new Request("http://localhost:2000/api/topics/jepa/explore", {
       method: "POST",
-      headers: { "content-type": "application/json", origin: "http://localhost:2000", cookie },
+      headers: { "content-type": "application/json", origin: "http://localhost:2000", cookie, "x-csrf-token": csrf },
       body: JSON.stringify({ model: "spacexai/grok-4.7", focusQuery: "360 vision" }),
     }),
     "jepa",
@@ -480,7 +488,7 @@ test("http routes: public reads work anonymously; writes require sign-in; signed
   const recatRes = await handleRecategorizeTopic(
     new Request("http://localhost:2000/api/topics/jepa/recategorize", {
       method: "POST",
-      headers: { "content-type": "application/json", origin: "http://localhost:2000", cookie },
+      headers: { "content-type": "application/json", origin: "http://localhost:2000", cookie, "x-csrf-token": csrf },
       body: JSON.stringify({ model: "spacexai/grok-4.3" }),
     }),
     "jepa",
@@ -506,4 +514,175 @@ test("http routes: public reads work anonymously; writes require sign-in; signed
   assert.equal(createRes.status, 303);
   assert.match(createRes.headers.get("location") ?? "", /^\/topics\/world-models\?notice=/);
   assert.ok(await store.getTopic("world-models"));
+});
+
+test("http routes: non-owner sessions cannot write seeded topics or create topics", async () => {
+  const store = createMemoryTopicStore();
+  const { cookie, csrf } = makeAuthCookie();
+
+  const exploreRes = await handleExploreTopic(
+    new Request("http://localhost:2000/api/topics/jepa/explore", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://localhost:2000", cookie, "x-csrf-token": csrf },
+      body: JSON.stringify({ model: "spacexai/grok-4.7" }),
+    }),
+    "jepa",
+    { store },
+  );
+  assert.equal(exploreRes.status, 403);
+
+  const aiRes = await handleRecategorizeTopic(
+    new Request("http://localhost:2000/api/topics/ai-consciousness/recategorize", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://localhost:2000", cookie, "x-csrf-token": csrf },
+      body: JSON.stringify({ model: "spacexai/grok-4.7" }),
+    }),
+    "ai-consciousness",
+    { store },
+  );
+  assert.equal(aiRes.status, 403);
+  assert.match((await aiRes.json()).error, /read-only/i);
+
+  const createRes = await handleCreateTopic(
+    new Request("http://localhost:2000/api/topics", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://localhost:2000", cookie, "x-csrf-token": csrf },
+      body: JSON.stringify({
+        title: "World Models",
+        subtitle: "What X thinks about video world models.",
+        description: "Tracking practitioner takes on learned physics simulators.",
+      }),
+    }),
+    { store },
+  );
+  assert.equal(createRes.status, 403);
+  assert.equal(await store.getTopic("world-models"), null);
+
+  const jepaPage = await handleTopicPage(new Request("http://localhost:2000/topics/jepa", { headers: { cookie } }), "jepa", "GET", { store });
+  const jepaHtml = await jepaPage.text();
+  assert.match(jepaHtml, /shared-store updates require Owner Mode/);
+  assert.doesNotMatch(jepaHtml, /Run live X exploration/);
+});
+
+test("topic-store: concurrent saves merge new posts without losing either write", async () => {
+  const store = createMemoryTopicStore();
+  const jepa = (await store.getTopic("jepa"))!;
+  const now = new Date().toISOString();
+
+  const postA = {
+    id: "2004000000000000001",
+    url: "https://x.com/builder_a/status/2004000000000000001",
+    authorHandle: "builder_a",
+    excerpt: "First concurrent JEPA warehouse build note from X.",
+    xReactionSummary: "Reports a real 360 JEPA deployment from the first writer.",
+    stance: "pragmatic" as const,
+    categoryId: "physical-vision-builds",
+    addedAt: now,
+  };
+  const postB = {
+    id: "2004000000000000002",
+    url: "https://x.com/builder_b/status/2004000000000000002",
+    authorHandle: "builder_b",
+    excerpt: "Second concurrent JEPA warehouse build note from X.",
+    xReactionSummary: "Reports a real 360 JEPA deployment from the second writer.",
+    stance: "bullish" as const,
+    categoryId: "physical-vision-builds",
+    addedAt: now,
+  };
+
+  const [savedA, savedB] = await Promise.all([
+    persistTopicDelta(store, "jepa", {
+      newPosts: [postA],
+      run: {
+        id: "run-a",
+        ranAt: now,
+        kind: "explore",
+        model: "spacexai/grok-4.7",
+        postsAdded: 1,
+        categoriesCreated: 0,
+        sourcesCount: 1,
+      },
+    }),
+    persistTopicDelta(store, "jepa", {
+      newPosts: [postB],
+      run: {
+        id: "run-b",
+        ranAt: now,
+        kind: "explore",
+        model: "spacexai/grok-4.7",
+        postsAdded: 1,
+        categoriesCreated: 0,
+        sourcesCount: 1,
+      },
+    }),
+  ]);
+
+  const latest = await store.getTopic("jepa");
+  assert.ok(latest);
+  const ids = latest.posts.map((p) => p.id).sort();
+  assert.deepEqual(ids, ["2004000000000000001", "2004000000000000002"]);
+  assert.equal(latest.runs.length, 2);
+  assert.ok(savedA.topic.revision >= 1);
+  assert.ok(savedB.topic.revision >= 1);
+  assert.equal(jepa.posts.length, 0);
+});
+
+test("x-explorer: ungrounded exploration posts are dropped and excluded from stance totals", async () => {
+  const jepa = SEED_TOPICS.find((t) => t.slug === "jepa")!;
+  const mockRunner: GatewayRunner = {
+    async runXSearch(params) {
+      return {
+        model: params.model,
+        toolResultsCount: 0,
+        sources: [{ url: "https://x.com/grounded_builder/status/2005000000000000001" }],
+        text: "@grounded_builder (https://x.com/grounded_builder/status/2005000000000000001): Shipping a 360 JEPA tracker.",
+      };
+    },
+    async runCategorization() {
+      return {
+        newCategories: [],
+        posts: [
+          {
+            url: "https://x.com/grounded_builder/status/2005000000000000001",
+            authorHandle: "grounded_builder",
+            excerpt: "Shipping a 360 JEPA tracker on warehouse cameras.",
+            xReactionSummary: "Practitioner shipping a grounded 360 JEPA build.",
+            stance: "pragmatic",
+            categoryId: "physical-vision-builds",
+          },
+          {
+            url: "https://x.com/invented_handle/status/2005000000000000999",
+            authorHandle: "invented_handle",
+            excerpt: "This status ID was never returned by X Search citations.",
+            xReactionSummary: "Ungrounded claim that must not be stored or counted.",
+            stance: "bullish",
+            categoryId: "physical-vision-builds",
+          },
+          {
+            url: "https://x.com/profile_only",
+            authorHandle: "profile_only",
+            excerpt: "Author profile URL with no status citation.",
+            xReactionSummary: "Profile-only citation that must be dropped.",
+            stance: "curious",
+            categoryId: "physical-vision-builds",
+          },
+        ],
+      };
+    },
+  };
+
+  const res = await exploreTopicOnX({
+    topic: jepa,
+    credential: { apiKey: "vck_mock", source: "user-api-key", label: "Test" },
+    runner: mockRunner,
+  });
+
+  assert.equal(res.postsAdded, 1);
+  assert.equal(res.topic.posts.length, 1);
+  assert.equal(res.topic.posts[0]?.id, "2005000000000000001");
+  assert.equal(res.topic.posts[0]?.url, "https://x.com/grounded_builder/status/2005000000000000001");
+  const breakdown = stanceBreakdown(res.topic.posts);
+  assert.equal(breakdown.pragmatic.n, 1);
+  assert.equal(breakdown.bullish.n, 0);
+  assert.equal(breakdown.curious.n, 0);
 });

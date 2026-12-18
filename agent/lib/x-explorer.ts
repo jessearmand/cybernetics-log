@@ -263,17 +263,22 @@ function deterministicPostId(parsedUrl: ReturnType<typeof parseXPostInput>, fall
 function reconcileCategorizedPosts(
   categorized: CategorizationOutput,
   verifiedUrls: readonly ReturnType<typeof parseXPostInput>[],
-  opts: { model: string; addedBy: string; userNote?: string; forcedCategoryHint?: string; validCategoryIds: Set<string>; forcedPost?: ReturnType<typeof parseXPostInput> },
+  opts: {
+    model: string;
+    addedBy: string;
+    userNote?: string;
+    forcedCategoryHint?: string;
+    validCategoryIds: Set<string>;
+    forcedPost?: ReturnType<typeof parseXPostInput>;
+    /** Exploration posts must cite a status ID present in verifiedUrls. */
+    requireVerifiedStatusId?: boolean;
+  },
 ): TopicPost[] {
   const now = new Date().toISOString();
   const byId = new Map<string, NonNullable<ReturnType<typeof parseXPostInput>>>();
-  const byHandle = new Map<string, NonNullable<ReturnType<typeof parseXPostInput>>>();
   for (const item of verifiedUrls) {
     if (!item) continue;
     byId.set(item.statusId, item);
-    if (item.authorHandle && !byHandle.has(item.authorHandle.toLowerCase())) {
-      byHandle.set(item.authorHandle.toLowerCase(), item);
-    }
   }
 
   const out: TopicPost[] = [];
@@ -281,20 +286,22 @@ function reconcileCategorizedPosts(
     let parsed = parseXPostInput(raw.url);
     const handle = normalizeHandle(parsed?.authorHandle || raw.authorHandle);
 
-    if (!parsed && opts.forcedPost) {
+    if (opts.requireVerifiedStatusId) {
+      if (!parsed || !byId.has(parsed.statusId)) continue;
+      const richer = byId.get(parsed.statusId)!;
+      if (!parsed.authorHandle && richer.authorHandle) parsed = richer;
+    } else if (!parsed && opts.forcedPost) {
       parsed = opts.forcedPost;
-    } else if (!parsed && byHandle.has(handle.toLowerCase())) {
-      parsed = byHandle.get(handle.toLowerCase())!;
     } else if (parsed && byId.has(parsed.statusId)) {
       const richer = byId.get(parsed.statusId)!;
       if (!parsed.authorHandle && richer.authorHandle) parsed = richer;
     }
 
-    // Only emit safe x.com URLs
-    const finalUrl = parsed?.canonicalUrl ?? (handle !== "unknown" ? `https://x.com/${handle}` : null);
-    if (!finalUrl) continue;
+    // Persist only grounded status URLs. Never fall back to a bare author profile.
+    if (!parsed?.statusId || !parsed.canonicalUrl) continue;
+    if (opts.requireVerifiedStatusId && !byId.has(parsed.statusId)) continue;
 
-    const finalHandle = normalizeHandle(parsed?.authorHandle || handle);
+    const finalHandle = normalizeHandle(parsed.authorHandle || handle);
     const id = deterministicPostId(parsed, finalHandle, raw.excerpt);
     const chosenCat =
       opts.forcedCategoryHint && opts.validCategoryIds.has(opts.forcedCategoryHint)
@@ -303,7 +310,7 @@ function reconcileCategorizedPosts(
 
     out.push({
       id,
-      url: finalUrl,
+      url: parsed.canonicalUrl,
       authorHandle: finalHandle,
       authorName: raw.authorName?.trim() || undefined,
       authorRole: raw.authorRole?.trim() || undefined,
@@ -362,6 +369,16 @@ export interface ExploreTopicResult {
   readonly categoriesCreated: number;
   readonly sourcesCount: number;
   readonly model: XExplorerModelId;
+  readonly newCategories: readonly TopicCategory[];
+  readonly newPosts: readonly TopicPost[];
+  readonly postPatches?: readonly {
+    readonly id: string;
+    readonly categoryId: string;
+    readonly stance: TopicPost["stance"];
+    readonly xReactionSummary: string;
+    readonly authorRole?: string;
+  }[];
+  readonly editorialSynthesis?: EditorialSynthesis;
 }
 
 /**
@@ -442,6 +459,7 @@ export async function exploreTopicOnX(opts: ExploreTopicOptions): Promise<Explor
     model,
     addedBy: opts.triggeredBy || "x-search",
     validCategoryIds: validCatIds,
+    requireVerifiedStatusId: true,
   });
 
   const editorialSynthesis = buildSynthesisFromOutput(categorized, model, now);
@@ -478,6 +496,9 @@ export async function exploreTopicOnX(opts: ExploreTopicOptions): Promise<Explor
     categoriesCreated: merged.categoriesCreated,
     sourcesCount: run.sourcesCount,
     model,
+    newCategories,
+    newPosts,
+    editorialSynthesis,
   };
 }
 
@@ -499,6 +520,8 @@ export interface InsertXPostResult {
   readonly postsAdded: number;
   readonly categoriesCreated: number;
   readonly model: XExplorerModelId;
+  readonly newCategories: readonly TopicCategory[];
+  readonly newPosts: readonly TopicPost[];
 }
 
 /**
@@ -651,6 +674,8 @@ export async function insertXPostIntoTopic(opts: InsertXPostOptions): Promise<In
     postsAdded: merged.postsAdded,
     categoriesCreated: merged.categoriesCreated,
     model,
+    newCategories,
+    newPosts: [insertedPost],
   };
 }
 
@@ -712,14 +737,23 @@ export async function recategorizeTopic(opts: RecategorizeTopicOptions): Promise
   // Preserve original metadata (addedAt, userNote) for matched posts; keep any post omitted by the model untouched
   const byId = new Map(opts.topic.posts.map((p) => [p.id, p]));
   const updatedPosts: TopicPost[] = [];
+  const postPatches: NonNullable<ExploreTopicResult["postPatches"]>[number][] = [];
   const seen = new Set<string>();
   for (const r of reclassified) {
     const prev = byId.get(r.id);
     if (prev) {
       seen.add(r.id);
+      const categoryId = validCatIds.has(r.categoryId) ? r.categoryId : prev.categoryId;
       updatedPosts.push({
         ...prev,
-        categoryId: validCatIds.has(r.categoryId) ? r.categoryId : prev.categoryId,
+        categoryId,
+        stance: r.stance,
+        xReactionSummary: r.xReactionSummary,
+        authorRole: r.authorRole ?? prev.authorRole,
+      });
+      postPatches.push({
+        id: prev.id,
+        categoryId,
         stance: r.stance,
         xReactionSummary: r.xReactionSummary,
         authorRole: r.authorRole ?? prev.authorRole,
@@ -761,6 +795,10 @@ export async function recategorizeTopic(opts: RecategorizeTopicOptions): Promise
     categoriesCreated: merged.categoriesCreated,
     sourcesCount: updatedPosts.length,
     model,
+    newCategories,
+    newPosts: [],
+    postPatches,
+    editorialSynthesis,
   };
 }
 

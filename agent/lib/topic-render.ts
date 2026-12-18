@@ -279,8 +279,20 @@ export function renderWorkbenchPanel(opts: {
   if (!opts.session.authenticated) {
     return `<section id="workbench" class="workbench">
   <h2>On-demand X exploration &amp; updates</h2>
-  <p class="fine">All topic pages are public to read. Sign in with Vercel or your own Vercel AI Gateway API key to run live X Search (<code>xai.tools.xSearch()</code> via <code>spacexai/grok-4.7</code>), insert a specific X post, or recategorize posts.</p>
+  <p class="fine">All topic pages are public to read. Sign in with Vercel or your own Vercel AI Gateway API key. Shared-store writes require Owner Mode or an allow-listed editor; AI Consciousness stays read-only except in Owner Mode.</p>
   <p style="margin-top:12px"><a class="btn" href="/auth?returnTo=${returnTo}">Sign in to update this topic</a></p>
+</section>`;
+  }
+
+  const canMutate = slug === "ai-consciousness" ? opts.session.isOwner : opts.session.canWriteSharedStore;
+  if (!canMutate) {
+    const reason =
+      slug === "ai-consciousness"
+        ? "AI Consciousness is immutable for non-owner sessions. The committed offline corpus and this topic's live overlay stay read-only unless you sign in as Owner."
+        : "You are signed in, but shared-store updates require Owner Mode or an allow-listed editor email / Vercel user id.";
+    return `<section id="workbench" class="workbench">
+  <h2>On-demand X exploration &amp; updates</h2>
+  <p class="fine">${reason}</p>
 </section>`;
   }
 
@@ -437,7 +449,7 @@ export function renderTopicIndexPage(opts: {
     })
     .join("");
 
-  const addTopicSection = opts.session.authenticated
+  const addTopicSection = opts.session.canWriteSharedStore
     ? `<section id="new-topic">
   <h2>Add a new topic</h2>
   <p class="fine">Create a dedicated topic page organized around what practitioners and skeptics on X actually think. You can populate it immediately via live X Search or single-post insertion.</p>
@@ -481,9 +493,14 @@ export function renderTopicIndexPage(opts: {
     </div>
   </details>
 </section>`
-    : `<section id="new-topic">
+    : opts.session.authenticated
+      ? `<section id="new-topic">
   <h2>On-demand updates &amp; new topics</h2>
-  <p class="fine">Public visitors can read every topic page without signing in. Sign in with Vercel or your own Vercel AI Gateway API key to add new topics, run live X exploration sweeps, or insert specific X posts.</p>
+  <p class="fine">You are signed in. Creating topics and updating shared explorer pages requires Owner Mode or an allow-listed editor.</p>
+</section>`
+      : `<section id="new-topic">
+  <h2>On-demand updates &amp; new topics</h2>
+  <p class="fine">Public visitors can read every topic page without signing in. Owner Mode or an allow-listed editor can add new topics, run live X exploration sweeps, or insert specific X posts.</p>
   <p style="margin-top:10px"><a class="btn secondary" href="/auth?returnTo=%2F">Sign in to manage topics</a></p>
 </section>`;
 
