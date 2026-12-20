@@ -35,6 +35,11 @@ beforeEach(() => {
   delete process.env.VERCEL;
   delete process.env.VERCEL_OAUTH_CLIENT_ID;
   delete process.env.VERCEL_OAUTH_CLIENT_SECRET;
+  delete process.env.VERCEL_APP_CLIENT_ID;
+  delete process.env.NEXT_PUBLIC_VERCEL_APP_CLIENT_ID;
+  delete process.env.VERCEL_APP_CLIENT_SECRET;
+  delete process.env.VERCEL_CLIENT_ID;
+  delete process.env.VERCEL_CLIENT_SECRET;
   delete process.env.VERCEL_OAUTH_SCOPES;
   delete process.env.OWNER_PASSCODE;
   delete process.env.AI_GATEWAY_API_KEY;
@@ -522,16 +527,30 @@ test("auth: expired OAuth tokens without a usable refresh are rejected", async (
   assert.equal(failedRefresh.status, "expired");
 });
 
-test("auth: /auth page renders cleanly and shows Vercel OAuth ready-via-env note when unconfigured", async () => {
+test("auth: /auth page stays concise and activates Sign in with Vercel via standard Vercel App env vars", async () => {
   const store = createMemoryTopicStore();
   const res = await handleAuthPage(new Request("http://localhost:2000/auth?returnTo=%2Ftopics%2Fjepa"), { store });
   assert.equal(res.status, 200);
   const html = await res.text();
   assert.match(html, /Sign in with Vercel/);
-  assert.match(html, /Bring your own Vercel AI Gateway key/);
-  assert.match(html, /AES-256-GCM encrypted/);
+  assert.match(html, /Continue with Vercel/);
+  assert.match(html, /Vercel AI Gateway API key/);
+  assert.doesNotMatch(html, /OAuth 2\.0|PKCE|AES-256-GCM|HKDF|VERCEL_OAUTH_CLIENT_ID/);
   assert.equal(res.headers.get("cache-control"), "private, no-store");
   assert.equal(toPublicSessionView(null).authenticated, false);
+
+  // Supports Vercel's official Sign in with Vercel env var names and defaults to offline_access
+  process.env.NEXT_PUBLIC_VERCEL_APP_CLIENT_ID = "cl_app_official";
+  process.env.VERCEL_APP_CLIENT_SECRET = "sec_app_official";
+  const cfg = getVercelOAuthConfig();
+  assert.equal(cfg.enabled, true);
+  assert.equal(cfg.clientId, "cl_app_official");
+  assert.match(cfg.scopes, /\boffline_access\b/);
+
+  const enabledRes = await handleAuthPage(new Request("http://localhost:2000/auth?returnTo=%2Ftopics%2Fjepa"), { store });
+  const enabledHtml = await enabledRes.text();
+  assert.match(enabledHtml, /href="\/auth\/vercel\/start\?returnTo=%2Ftopics%2Fjepa"/);
+  assert.doesNotMatch(enabledHtml, /Not enabled on this deployment yet/);
 });
 
 test("auth: production fails closed when SESSION_SECRET is unset", async () => {

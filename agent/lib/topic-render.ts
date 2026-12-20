@@ -144,7 +144,7 @@ input[type="text"],input[type="password"],input[type="date"],select,textarea{fon
 textarea{min-height:76px;resize:vertical}
 button,.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;font:600 14px/1.2 system-ui,-apple-system,sans-serif;padding:9px 14px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer;text-decoration:none}
 button:hover,.btn:hover{opacity:.92}
-button:disabled{opacity:.6;cursor:wait}
+button:disabled{opacity:.55;cursor:not-allowed}
 button.secondary,.btn.secondary{background:var(--card);color:var(--ink);border-color:var(--line)}
 button.secondary:hover,.btn.secondary:hover{border-color:var(--accent);color:var(--accent)}
 button.inline-link{background:none;border:none;color:var(--muted);padding:0;font-size:13px;font-weight:500;text-decoration:underline}
@@ -507,13 +507,13 @@ export function renderTopicIndexPage(opts: {
   const body = `
 <header class="hero">
   <div class="wrap">
-    <div class="kicker">cybernetics-log · multi-topic X discourse explorer</div>
-    <h1>What people on X actually think</h1>
-    <p class="dek">Structured, stance-aware discourse logs grounded in real X posts — practitioner builds, sharp skepticism, architectural debates, and verifiable links instead of dry paper summaries.</p>
+    <div class="kicker">cybernetics-log</div>
+    <h1>What people actually think</h1>
+    <p class="dek">Structured, stance-aware discourse logs — practitioner builds, sharp skepticism, architectural debates, and verifiable links instead of dry paper summaries.</p>
     <div class="stats">
       <span><b>${opts.topics.length}</b> topics</span>
       <span><b>${opts.discourse.corpus.posts}</b> archival AI Consciousness posts</span>
-      <span>Live X Search via <code>spacexai/grok-4.7</code></span>
+      <span>Live updates via <code>spacexai/grok-4.7</code></span>
     </div>
   </div>
 </header>
@@ -521,13 +521,13 @@ export function renderTopicIndexPage(opts: {
   ${renderFlash(opts.flash)}
   <section id="topics">
     <h2>Topics</h2>
-    <p class="fine">Each topic has its own dedicated page organizing X posts into thematic categories, stance breakdowns, and editorial synthesis.</p>
+    <p class="fine">Each topic has its own dedicated page organizing posts into thematic categories, stance breakdowns, and editorial synthesis.</p>
     <div class="topic-grid">${cards}</div>
   </section>
   ${addTopicSection}
   <footer>
     <dl>
-      <dt>Public access</dt><dd>All topic pages, round archives, and methods are public read-only. Write actions (live X exploration, adding topics, inserting posts, recategorizing) require sign-in.</dd>
+      <dt>Public access</dt><dd>All topic pages, round archives, and methods are public read-only. Write actions (live exploration, adding topics, inserting posts, recategorizing) require sign-in.</dd>
       <dt>AI Consciousness corpus</dt><dd><a href="/topics/ai-consciousness">Topic page</a> · <a href="/rounds/${opts.roundsCount}">Round ${opts.roundsCount}</a> · <a href="/about">Methods &amp; caveats</a> · ${extLink(`${REPO_URL}/tree/main/data`, "Committed data on GitHub")}</dd>
       <dt>Source</dt><dd>${extLink(REPO_URL, "github.com/jessearmand/cybernetics-log")}</dd>
     </dl>
@@ -535,8 +535,8 @@ export function renderTopicIndexPage(opts: {
 </div>`;
 
   return shell({
-    title: "Topics · X Discourse Explorer",
-    description: "Multi-topic X discourse explorer tracking what practitioners, researchers, and skeptics on X actually think.",
+    title: "What people actually think",
+    description: "Multi-topic discourse explorer tracking what practitioners, researchers, and skeptics actually think.",
     accent: "indigo",
     topBar,
     body,
@@ -721,12 +721,11 @@ export function renderAuthPage(opts: {
 
   const currentCard = opts.session.authenticated
     ? `<section id="current-session">
-  <h2>Active session</h2>
+  <h2>Signed in</h2>
   <div class="panel">
-    <p style="margin:0 0 8px">Signed in as <strong>${esc(opts.session.displayName ?? "User")}</strong>${opts.session.email ? ` (${esc(opts.session.email)})` : ""}</p>
-    <p class="fine">Auth mode: <code>${esc(opts.session.mode ?? "unknown")}</code> · Gateway credential: <code>${esc(opts.session.credentialSource ?? "none")}</code>${opts.session.expiresAt ? ` · expires ${esc(opts.session.expiresAt.slice(0, 16).replace("T", " "))} UTC` : ""}</p>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
-      <a class="btn" href="${esc(opts.returnTo)}">Continue to ${esc(opts.returnTo)}</a>
+    <p style="margin:0 0 12px">Signed in as <strong>${esc(opts.session.displayName ?? "User")}</strong>${opts.session.email ? ` (${esc(opts.session.email)})` : ""}.</p>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <a class="btn" href="${esc(opts.returnTo)}">Continue</a>
       <form method="POST" action="/auth/logout" style="margin:0">
         <input type="hidden" name="returnTo" value="/auth">
         ${opts.csrfToken ? `<input type="hidden" name="_csrf" value="${esc(opts.csrfToken)}">` : ""}
@@ -738,55 +737,56 @@ export function renderAuthPage(opts: {
     : "";
 
   const encryptionWarning = !opts.encryptionConfigured
-    ? `<div class="flash err"><strong>Server configuration needed:</strong> <code>SESSION_SECRET</code> (at least 16 characters) is not configured in this production deployment. Set <code>SESSION_SECRET</code> in Vercel environment variables before signing in.</div>`
+    ? `<div class="flash err">Sign-in is currently unavailable until this deployment configures its session secret.</div>`
     : "";
 
   const vercelCard = opts.vercelOAuthEnabled
     ? `<div class="panel">
   <h3>Sign in with Vercel</h3>
-  <p class="fine">Authenticates with Vercel OAuth 2.0 + PKCE (scopes: <code>${esc(opts.vercelOAuthScopes)}</code>) and stores your OAuth token inside an AES-256-GCM encrypted <code>HttpOnly</code> cookie.</p>
+  <p class="fine">Use your Vercel account.</p>
   <p style="margin-top:14px"><a class="btn" href="/auth/vercel/start?returnTo=${encodeURIComponent(opts.returnTo)}">Continue with Vercel</a></p>
 </div>`
     : `<div class="panel">
-  <h3>Sign in with Vercel <span class="badge">Ready via env vars</span></h3>
-  <p class="fine">OAuth 2.0 + PKCE (<code>/auth/vercel/start</code> → <code>/auth/vercel/callback</code>) is built in and activates automatically once <code>VERCEL_OAUTH_CLIENT_ID</code> and <code>VERCEL_OAUTH_CLIENT_SECRET</code> are configured (set <code>VERCEL_OAUTH_SCOPES</code> when <code>AI Gateway | Use</code> beta access is granted).</p>
-  <p class="fine">In the meantime, bring your own <code>AI_GATEWAY_API_KEY</code> below or use Owner Mode.</p>
+  <h3>Sign in with Vercel</h3>
+  <p class="fine">Use your Vercel account.</p>
+  <p style="margin-top:14px"><button type="button" class="secondary" disabled>Continue with Vercel</button></p>
+  <p class="fine">Not enabled on this deployment yet. See the ${extLink(`${REPO_URL}#sign-in--vercel-ai-gateway-credentials`, "README")} to connect a Vercel App.</p>
 </div>`;
 
   const byoKeyCard = `<div class="panel">
-  <h3>Bring your own Vercel AI Gateway key</h3>
-  <p class="fine">Use your personal <code>AI_GATEWAY_API_KEY</code> to pay for your own on-demand X Search &amp; categorization runs. Stored strictly in an AES-256-GCM encrypted <code>HttpOnly</code> cookie — never in <code>localStorage</code>, never exposed to client JavaScript, and never logged.</p>
+  <h3>Vercel AI Gateway API key</h3>
+  <p class="fine">Enter your personal Vercel AI Gateway API key.</p>
   <form class="stack" method="POST" action="/auth/api-key" data-busy-label="Signing in…">
     <input type="hidden" name="returnTo" value="${esc(opts.returnTo)}">
     <label>
-      Vercel AI Gateway API key
+      API key
       <input type="password" name="apiKey" required autocomplete="off" spellcheck="false" placeholder="vck_…">
     </label>
     <label>
-      Display label (optional)
+      Display name (optional)
       <input type="text" name="displayName" maxlength="64" placeholder="e.g. Jesse">
     </label>
     <label>
-      Vercel team slug / ID (optional)
+      Vercel team slug or ID (optional)
       <input type="text" name="teamIdOrSlug" maxlength="64" placeholder="optional">
     </label>
-    <button type="submit"${!opts.encryptionConfigured ? " disabled" : ""}>Sign in with AI Gateway key</button>
+    <button type="submit"${!opts.encryptionConfigured ? " disabled" : ""}>Sign in with API key</button>
   </form>
 </div>`;
 
   const ownerCard = opts.ownerMode.enabled
     ? `<div class="panel">
-  <h3>Owner mode (Deployment OIDC / Gateway key)</h3>
-  <p class="fine">Uses this deployment's own <code>VERCEL_OIDC_TOKEN</code> or <code>AI_GATEWAY_API_KEY</code> (${opts.ownerMode.hasDeploymentGateway ? "detected on this runtime" : "not currently set in env — configure on Vercel or locally"}).</p>
-  <form class="stack" method="POST" action="/auth/owner" data-busy-label="Verifying…">
+  <h3>Owner</h3>
+  <p class="fine">${opts.ownerMode.requiresPasscode ? "Enter the site owner passcode." : "No passcode required in local development."}</p>
+  <form class="stack" method="POST" action="/auth/owner" data-busy-label="Signing in…">
     <input type="hidden" name="returnTo" value="${esc(opts.returnTo)}">
     ${
       opts.ownerMode.requiresPasscode
         ? `<label>
       Owner passcode
-      <input type="password" name="passcode" required autocomplete="current-password" placeholder="OWNER_PASSCODE">
+      <input type="password" name="passcode" required autocomplete="current-password" placeholder="Passcode">
     </label>`
-        : `<p class="fine">Local <code>eve dev</code> mode: no <code>OWNER_PASSCODE</code> set, so local owner sign-in is enabled.</p>`
+        : ""
     }
     <button type="submit" class="secondary"${!opts.encryptionConfigured ? " disabled" : ""}>Sign in as Owner</button>
   </form>
@@ -797,8 +797,8 @@ export function renderAuthPage(opts: {
 <header class="hero compact">
   <div class="wrap">
     <div class="kicker"><a href="/" style="color:inherit;text-decoration:none">cybernetics-log</a> · sign in</div>
-    <h1>Sign in for on-demand X updates</h1>
-    <p class="dek">Reading every topic page is public. Sign in to run live X Search, insert specific X posts, recategorize threads, or add new topics.</p>
+    <h1>Sign in</h1>
+    <p class="dek">Reading is public. Sign in to run updates, add posts, or create topics.</p>
   </div>
 </header>
 <div class="wrap">
@@ -815,7 +815,7 @@ export function renderAuthPage(opts: {
   </section>
   <footer>
     <dl>
-      <dt>Cookie security</dt><dd>Sessions are sealed with AES-256-GCM (HKDF-SHA256 derived key from <code>SESSION_SECRET</code>) in an <code>HttpOnly; SameSite=Lax</code> cookie (<code>Secure</code> on HTTPS). Credentials never enter <code>localStorage</code> or client JS.</dd>
+      <dt>Documentation</dt><dd>${extLink(`${REPO_URL}#sign-in--vercel-ai-gateway-credentials`, "Sign-in setup & security details (README)")}</dd>
       <dt>Back to site</dt><dd><a href="/">All topics</a> · <a href="/topics/ai-consciousness">AI Consciousness</a> · <a href="/topics/jepa">JEPA</a></dd>
     </dl>
   </footer>
@@ -823,7 +823,7 @@ export function renderAuthPage(opts: {
 
   return shell({
     title: "Sign in",
-    description: "Sign in to run live X discourse exploration and manage topics on cybernetics-log.",
+    description: "Sign in to update topics on cybernetics-log.",
     accent: "indigo",
     topBar,
     body,

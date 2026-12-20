@@ -29,7 +29,7 @@ Sessions are stored in an **AES-256-GCM encrypted `HttpOnly; SameSite=Lax` cooki
 
 Three sign-in modes are supported out of the box:
 
-1. **Sign in with Vercel (OAuth 2.0 + OIDC + PKCE `S256`)** — activates automatically when `VERCEL_OAUTH_CLIENT_ID` and `VERCEL_OAUTH_CLIENT_SECRET` are set (`/auth/vercel/start` → `/auth/vercel/callback`). Configure `VERCEL_OAUTH_SCOPES` when `AI Gateway | Use` beta access is enabled on your Vercel App.
+1. **Sign in with Vercel (OAuth 2.0 + OIDC + PKCE `S256`)** — implemented at `/auth/vercel/start` → `https://vercel.com/oauth/authorize` → `/auth/vercel/callback` (with token refresh via `offline_access`). To enable it, create a **Vercel App** in Vercel Dashboard → Settings → Apps → Sign in with Vercel, register `<origin>/auth/vercel/callback` as a callback URL, and set its client ID & secret via `VERCEL_OAUTH_CLIENT_ID` / `VERCEL_OAUTH_CLIENT_SECRET` (or Vercel's standard `VERCEL_APP_CLIENT_ID` / `NEXT_PUBLIC_VERCEL_APP_CLIENT_ID` + `VERCEL_APP_CLIENT_SECRET`). Configure `VERCEL_OAUTH_SCOPES` when `AI Gateway | Use` beta access is enabled on your Vercel App.
 2. **Bring Your Own `AI_GATEWAY_API_KEY`** — lets a visitor supply their own Vercel AI Gateway key (`POST /auth/api-key`). The key is verified against Vercel AI Gateway (`GET /v1/credits`) before a session is issued, then sealed inside the encrypted `HttpOnly` session cookie. Authentication does not grant shared-store write access.
 3. **Owner Mode** — enabled via `OWNER_PASSCODE` (timing-safe verified). Passcode-less local Owner Mode is allowed only in non-production local `eve dev` (`EVE_DEV=1`) and is impossible when `VERCEL=1` or `NODE_ENV=production`. Owner sessions fall back to the deployment's own `VERCEL_OIDC_TOKEN` or `AI_GATEWAY_API_KEY`.
 
@@ -184,8 +184,8 @@ Without Blob credentials, renders go to `.eve/rendered/`.
 | Variable | Where | Purpose |
 | --- | --- | --- |
 | `SESSION_SECRET` | Vercel (Production), **secret** | At least 16 chars (recommended: `openssl rand -hex 32`). Derives the AES-256-GCM key for encrypted `HttpOnly` session cookies and CSRF tokens. Required in production for sign-in; local dev generates an ephemeral key if unset. |
-| `VERCEL_OAUTH_CLIENT_ID` / `VERCEL_OAUTH_CLIENT_SECRET` | Vercel (Production), optional **secret** | Enables **Sign in with Vercel** (OAuth 2.0 + OIDC + PKCE) on `/auth`. |
-| `VERCEL_OAUTH_SCOPES` | optional | OAuth scopes requested by Sign in with Vercel (default `openid profile email`; add the `AI Gateway | Use` scope when beta access is granted). |
+| `VERCEL_OAUTH_CLIENT_ID` / `VERCEL_OAUTH_CLIENT_SECRET` | Vercel (Production), optional **secret** | Enables **Sign in with Vercel** (OAuth 2.0 + OIDC + PKCE) on `/auth`. Also accepts `VERCEL_APP_CLIENT_ID` / `NEXT_PUBLIC_VERCEL_APP_CLIENT_ID` + `VERCEL_APP_CLIENT_SECRET` (or `VERCEL_CLIENT_ID` / `VERCEL_CLIENT_SECRET`). Register `<origin>/auth/vercel/callback` in your Vercel App. |
+| `VERCEL_OAUTH_SCOPES` | optional | OAuth scopes requested by Sign in with Vercel (default `openid email profile offline_access`; add the `AI Gateway | Use` scope when beta access is granted). |
 | `VERCEL_OAUTH_REDIRECT_URI` | optional | Explicit callback URL override (defaults to `<origin>/auth/vercel/callback`). |
 | `OWNER_PASSCODE` | Vercel (Production), optional **secret** | Enables Owner Mode sign-in on `/auth`, allowing authenticated owner sessions to fall back to the deployment's `VERCEL_OIDC_TOKEN` / `AI_GATEWAY_API_KEY`. |
 | `ALLOWED_EDITOR_EMAILS` | optional | Comma- or space-separated emails allowed to create topics and mutate seeded explorer topics such as `jepa`. Does not grant writes to `ai-consciousness`. |

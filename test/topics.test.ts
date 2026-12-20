@@ -385,6 +385,8 @@ test("http routes: public reads work anonymously; writes require sign-in; signed
   const homeRes = await handleHomePage(new Request("http://localhost:2000/"), "GET", { store });
   assert.equal(homeRes.status, 200);
   const homeHtml = await homeRes.text();
+  assert.match(homeHtml, /<h1>What people actually think<\/h1>/);
+  assert.doesNotMatch(homeHtml, /What people on X actually think/);
   assert.match(homeHtml, /AI Consciousness/);
   assert.match(homeHtml, /\/topics\/ai-consciousness/);
   assert.match(homeHtml, /\/topics\/jepa/);

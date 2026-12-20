@@ -464,14 +464,23 @@ export function createOwnerSession(displayName?: string, ttlSeconds: number = DE
 // ---------------------------------------------------------------------------
 
 export function getVercelOAuthConfig(): VercelOAuthConfig {
-  const clientId = process.env.VERCEL_OAUTH_CLIENT_ID?.trim() || undefined;
-  const clientSecret = process.env.VERCEL_OAUTH_CLIENT_SECRET?.trim() || undefined;
+  const clientId =
+    process.env.VERCEL_OAUTH_CLIENT_ID?.trim() ||
+    process.env.VERCEL_APP_CLIENT_ID?.trim() ||
+    process.env.NEXT_PUBLIC_VERCEL_APP_CLIENT_ID?.trim() ||
+    process.env.VERCEL_CLIENT_ID?.trim() ||
+    undefined;
+  const clientSecret =
+    process.env.VERCEL_OAUTH_CLIENT_SECRET?.trim() ||
+    process.env.VERCEL_APP_CLIENT_SECRET?.trim() ||
+    process.env.VERCEL_CLIENT_SECRET?.trim() ||
+    undefined;
   return {
     enabled: Boolean(clientId && clientSecret),
     clientId,
     clientSecret,
-    // When beta access for `AI Gateway | Use` is granted on your Vercel App, add/configure its scope via VERCEL_OAUTH_SCOPES.
-    scopes: process.env.VERCEL_OAUTH_SCOPES?.trim() || "openid profile email",
+    // Includes offline_access so Vercel returns a refresh_token. Add `AI Gateway | Use` scope via VERCEL_OAUTH_SCOPES when enabled.
+    scopes: process.env.VERCEL_OAUTH_SCOPES?.trim() || "openid email profile offline_access",
     authorizeUrl: process.env.VERCEL_OAUTH_AUTHORIZE_URL?.trim() || "https://vercel.com/oauth/authorize",
     tokenUrl: process.env.VERCEL_OAUTH_TOKEN_URL?.trim() || "https://api.vercel.com/login/oauth/token",
     userinfoUrl: process.env.VERCEL_OAUTH_USERINFO_URL?.trim() || "https://api.vercel.com/login/oauth/userinfo",
