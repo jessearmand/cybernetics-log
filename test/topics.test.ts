@@ -390,7 +390,9 @@ test("http routes: public reads work anonymously; writes require sign-in; signed
   assert.match(homeHtml, /AI Consciousness/);
   assert.match(homeHtml, /\/topics\/ai-consciousness/);
   assert.match(homeHtml, /\/topics\/jepa/);
-  assert.match(homeHtml, /Sign in/);
+  assert.match(homeHtml, /<a class="btn" href="\/auth\?returnTo=%2F">Sign in<\/a>/);
+  assert.match(homeHtml, /<a class="btn" href="\/auth\?returnTo=%2F">Sign in to manage topics<\/a>/);
+  assert.doesNotMatch(homeHtml, /class="btn secondary"[^>]*>Sign in to manage topics/);
   assert.equal(homeRes.headers.get("vary"), "Cookie");
 
   const aiTopicRes = await handleTopicPage(new Request("http://localhost:2000/topics/ai-consciousness"), "ai-consciousness", "GET", { store });
@@ -409,6 +411,7 @@ test("http routes: public reads work anonymously; writes require sign-in; signed
   assert.match(aiTopicHtml, /id="round7"/);
   assert.match(aiTopicHtml, /577/);
   assert.match(aiTopicHtml, /Sign in to update this topic/);
+  assert.match(aiTopicHtml, /<a class="btn" href="\/auth\?returnTo=%2Ftopics%2Fai-consciousness">Sign in<\/a>/);
 
   const jepaRes = await handleTopicPage(new Request("http://localhost:2000/topics/jepa"), "jepa", "GET", { store });
   assert.equal(jepaRes.status, 200);

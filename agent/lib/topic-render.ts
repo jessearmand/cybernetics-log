@@ -78,6 +78,7 @@ a{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:2px}
 .topnav a:hover,.topnav a[aria-current="page"]{color:var(--ink)}
 .topnav a[aria-current="page"]{font-weight:700;border-bottom:2px solid var(--accent);padding-bottom:2px}
 .authbar{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:13px}
+.authbar .btn{padding:5px 12px;font-size:13px;line-height:1.2;border-radius:8px}
 .authpill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--ink);text-decoration:none;font-weight:500}
 .authpill:hover{border-color:var(--accent);color:var(--accent)}
 .authpill .dot{width:8px;height:8px;border-radius:50%;background:#16a34a;display:inline-block}
@@ -189,7 +190,7 @@ export function renderTopBar(opts: {
          ${opts.csrfToken ? `<input type="hidden" name="_csrf" value="${esc(opts.csrfToken)}">` : ""}
          <button type="submit" class="inline-link">Sign out</button>
        </form>`
-    : `<a class="authpill" href="/auth?returnTo=${returnTo}">Sign in</a>`;
+    : `<a class="btn" href="/auth?returnTo=${returnTo}">Sign in</a>`;
 
   return `<div class="topbar"><div class="topbar-inner"><a class="brand" href="/">cybernetics-log</a><nav class="topnav" aria-label="Topics">${navLinks}</nav><div class="authbar">${authHtml}</div></div></div>`;
 }
@@ -501,7 +502,7 @@ export function renderTopicIndexPage(opts: {
       : `<section id="new-topic">
   <h2>On-demand updates &amp; new topics</h2>
   <p class="fine">Public visitors can read every topic page without signing in. Owner Mode or an allow-listed editor can add new topics, run live X exploration sweeps, or insert specific X posts.</p>
-  <p style="margin-top:10px"><a class="btn secondary" href="/auth?returnTo=%2F">Sign in to manage topics</a></p>
+  <p style="margin-top:10px"><a class="btn" href="/auth?returnTo=%2F">Sign in to manage topics</a></p>
 </section>`;
 
   const body = `
@@ -788,7 +789,7 @@ export function renderAuthPage(opts: {
     </label>`
         : ""
     }
-    <button type="submit" class="secondary"${!opts.encryptionConfigured ? " disabled" : ""}>Sign in as Owner</button>
+    <button type="submit"${!opts.encryptionConfigured ? " disabled" : ""}>Sign in as Owner</button>
   </form>
 </div>`
     : "";
@@ -903,6 +904,9 @@ export function decorateAiConsciousnessHtml(opts: {
 .topnav a:hover,.topnav a[aria-current="page"]{color:var(--ink)}
 .topnav a[aria-current="page"]{font-weight:700;border-bottom:2px solid var(--accent);padding-bottom:2px}
 .authbar{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:13px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;font:600 14px/1.2 system-ui,-apple-system,sans-serif;padding:9px 14px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer;text-decoration:none}
+.btn:hover{opacity:.92;text-decoration:none}
+.authbar .btn{padding:5px 12px;font-size:13px;line-height:1.2}
 .authpill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--ink);text-decoration:none;font-weight:500}
 .authpill .dot{width:8px;height:8px;border-radius:50%;background:#16a34a;display:inline-block}
 button.inline-link{background:none;border:none;color:var(--muted);padding:0;font-size:13px;font-weight:500;text-decoration:underline;cursor:pointer}

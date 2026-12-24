@@ -528,6 +528,7 @@ test("auth: expired OAuth tokens without a usable refresh are rejected", async (
 });
 
 test("auth: /auth page stays concise and activates Sign in with Vercel via standard Vercel App env vars", async () => {
+  process.env.OWNER_PASSCODE = "owner-secret-pass-42";
   const store = createMemoryTopicStore();
   const res = await handleAuthPage(new Request("http://localhost:2000/auth?returnTo=%2Ftopics%2Fjepa"), { store });
   assert.equal(res.status, 200);
@@ -536,6 +537,9 @@ test("auth: /auth page stays concise and activates Sign in with Vercel via stand
   assert.match(html, /Continue with Vercel/);
   assert.match(html, /<button type="button" disabled>Continue with Vercel<\/button>/);
   assert.doesNotMatch(html, /class="secondary"[^>]*>Continue with Vercel/);
+  assert.match(html, /<button type="submit">Sign in as Owner<\/button>/);
+  assert.doesNotMatch(html, /class="secondary"[^>]*>Sign in as Owner/);
+  assert.match(html, /<a class="btn" href="\/auth\?returnTo=%2Fauth">Sign in<\/a>/);
   assert.match(html, /Vercel AI Gateway API key/);
   assert.doesNotMatch(html, /OAuth 2\.0|PKCE|AES-256-GCM|HKDF|VERCEL_OAUTH_CLIENT_ID/);
   assert.equal(res.headers.get("cache-control"), "private, no-store");
