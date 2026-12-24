@@ -749,7 +749,7 @@ export function renderAuthPage(opts: {
     : `<div class="panel">
   <h3>Sign in with Vercel</h3>
   <p class="fine">Use your Vercel account.</p>
-  <p style="margin-top:14px"><button type="button" class="secondary" disabled>Continue with Vercel</button></p>
+  <p style="margin-top:14px"><button type="button" disabled>Continue with Vercel</button></p>
   <p class="fine">Not enabled on this deployment yet. See the ${extLink(`${REPO_URL}#sign-in--vercel-ai-gateway-credentials`, "README")} to connect a Vercel App.</p>
 </div>`;
 
@@ -831,6 +831,45 @@ export function renderAuthPage(opts: {
   });
 }
 
+const AI_CONSCIOUSNESS_TOPIC_INTRO = `<header class="hero" id="topic-intro">
+  <div class="wrap">
+    <div class="kicker"><a href="/" style="color:inherit;text-decoration:none">cybernetics-log</a> · topic</div>
+    <h1>AI Consciousness</h1>
+    <p class="dek">This page is a read of the public discourse on machine consciousness: what people actually think and argue, from outright rejection to curiosity to taking the question seriously.</p>
+    <p class="fine" id="topic-method">Decision models are the methodology used to filter and classify each post. Later rounds label stance with <code>d1-ultra</code>, <code>Decider</code>, <code>Decision-1</code>, <code>elephant-1</code>, and <code>mammoth-1</code>; earlier rounds used Jev and hand labels. The counts, clusters, and model comparisons below come from that labelling. They describe the discourse, and they are not a model leaderboard.</p>
+  </div>
+</header>`;
+
+const AI_CONSCIOUSNESS_HERO_RE =
+  /<header class="hero"><div class="wrap"><div class="kicker">[\s\S]*?<\/div>\s*<h1>([\s\S]*?)<\/h1><p class="dek">([\s\S]*?)<\/p>\s*(<div class="stats">[\s\S]*?<\/div>)<\/div><\/header>/;
+
+/**
+ * On `/topics/ai-consciousness`, lead with what the page is about and how posts
+ * were labelled, then keep the stored editorial headline as the latest finding.
+ * Corpus numbers and round sections stay unchanged.
+ */
+function reframeAiConsciousnessTopicPage(html: string): string {
+  const hero = html.match(AI_CONSCIOUSNESS_HERO_RE);
+  let next = html
+    .replace(/<title>[\s\S]*?<\/title>/, "<title>AI Consciousness · cybernetics-log</title>")
+    .replace(
+      /<meta name="description" content="[^"]*">/,
+      '<meta name="description" content="What people actually think and argue about machine consciousness, with each post filtered and classified by decision models.">',
+    );
+
+  if (!hero) {
+    return next.replace('<header class="hero">', `${AI_CONSCIOUSNESS_TOPIC_INTRO}<header class="hero">`);
+  }
+
+  const findings = `<section class="summary" id="latest-findings">
+  <h2>${hero[1]}</h2>
+  <p>${hero[2]}</p>
+  ${hero[3]}
+</section>`;
+  next = next.replace(AI_CONSCIOUSNESS_HERO_RE, AI_CONSCIOUSNESS_TOPIC_INTRO);
+  return next.replace("</header>\n<div class=\"wrap\">", `</header>\n<div class="wrap">\n${findings}`);
+}
+
 /**
  * Decorates a rendered AI Consciousness page (from `renderSite` or Blob store)
  * with the unified multi-topic navigation bar and (on `/topics/ai-consciousness`)
@@ -884,9 +923,13 @@ form.stack textarea{min-height:70px;resize:vertical}
 blockquote.post .quote{margin:0;font-size:14.5px;white-space:pre-line}
 blockquote.post .reaction{margin:0;font-size:13.5px;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 blockquote.post .usernote{margin:0;font-size:13px;color:var(--accent);font-style:italic}
+#topic-intro .fine{margin:14px 0 0}
+#latest-findings h2{font-size:clamp(22px,3vw,30px);line-height:1.2;margin:0 0 10px}
+#latest-findings .stats{margin-top:16px}
 </style>`;
 
   let html = opts.baseHtml.replace("</head>", `${extraCss}</head>`);
+  if (opts.includeWorkbench) html = reframeAiConsciousnessTopicPage(html);
   // Point AI Consciousness sub-nav "Latest" and "round page" links at /topics/ai-consciousness so `/` remains the multi-topic index.
   html = html.replace(/<a href="\/"([^>]*)>Latest<\/a>/, '<a href="/topics/ai-consciousness"$1>Latest</a>');
   html = html.replace(/<a href="\/">round page<\/a>/, '<a href="/topics/ai-consciousness">round page</a>');

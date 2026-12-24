@@ -396,6 +396,16 @@ test("http routes: public reads work anonymously; writes require sign-in; signed
   const aiTopicRes = await handleTopicPage(new Request("http://localhost:2000/topics/ai-consciousness"), "ai-consciousness", "GET", { store });
   assert.equal(aiTopicRes.status, 200);
   const aiTopicHtml = await aiTopicRes.text();
+  assert.match(aiTopicHtml, /<h1>AI Consciousness<\/h1>/);
+  assert.match(aiTopicHtml, /what people actually think and argue/);
+  assert.match(aiTopicHtml, /methodology used to filter and classify each post/);
+  assert.match(aiTopicHtml, /d1-ultra/);
+  assert.match(aiTopicHtml, /Decision-1/);
+  assert.match(aiTopicHtml, /elephant-1/);
+  assert.match(aiTopicHtml, /mammoth-1/);
+  assert.match(aiTopicHtml, /id="latest-findings"/);
+  assert.match(aiTopicHtml, /Machine consciousness on X: who rejects it/);
+  assert.doesNotMatch(aiTopicHtml, /<h1>Machine consciousness on X/);
   assert.match(aiTopicHtml, /id="round7"/);
   assert.match(aiTopicHtml, /577/);
   assert.match(aiTopicHtml, /Sign in to update this topic/);

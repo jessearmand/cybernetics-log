@@ -534,6 +534,8 @@ test("auth: /auth page stays concise and activates Sign in with Vercel via stand
   const html = await res.text();
   assert.match(html, /Sign in with Vercel/);
   assert.match(html, /Continue with Vercel/);
+  assert.match(html, /<button type="button" disabled>Continue with Vercel<\/button>/);
+  assert.doesNotMatch(html, /class="secondary"[^>]*>Continue with Vercel/);
   assert.match(html, /Vercel AI Gateway API key/);
   assert.doesNotMatch(html, /OAuth 2\.0|PKCE|AES-256-GCM|HKDF|VERCEL_OAUTH_CLIENT_ID/);
   assert.equal(res.headers.get("cache-control"), "private, no-store");
@@ -550,6 +552,7 @@ test("auth: /auth page stays concise and activates Sign in with Vercel via stand
   const enabledRes = await handleAuthPage(new Request("http://localhost:2000/auth?returnTo=%2Ftopics%2Fjepa"), { store });
   const enabledHtml = await enabledRes.text();
   assert.match(enabledHtml, /href="\/auth\/vercel\/start\?returnTo=%2Ftopics%2Fjepa"/);
+  assert.match(enabledHtml, /<a class="btn" href="\/auth\/vercel\/start\?returnTo=%2Ftopics%2Fjepa">Continue with Vercel<\/a>/);
   assert.doesNotMatch(enabledHtml, /Not enabled on this deployment yet/);
 });
 
