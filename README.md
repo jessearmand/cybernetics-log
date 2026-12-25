@@ -17,7 +17,7 @@ An [eve](https://github.com/vercel/eve) app that serves a **multi-topic X-discou
 | `GET /topics/jepa` | Public | Seeded **JEPA** topic framed around 360°/physical vision builds, the beyond-vision gap, comparisons to autoregressive & diffusion transformers, and what people on X actually think |
 | `GET /topics/:slug` | Public | Dedicated page for any newly added topic |
 | `GET /rounds/:n`, `GET /about` | Public | Preserved AI Consciousness per-round archive pages and methods/caveats |
-| `GET /auth` (`/signin`), `GET /api/auth/session` | Public | Sign-in UI and redacted session status JSON (never exposes tokens/keys) |
+| `GET /auth` (`/signin`, `/auth/advanced`), `GET /api/auth/session` | Public | Sign-in UI (Vercel OAuth on `/auth`, API key & Owner forms on `/auth/advanced`) and redacted session status JSON (never exposes tokens/keys) |
 | `POST /topics` (`POST /api/topics`) | Owner or allow-listed editor | Create a new structured topic page |
 | `POST /topics/:slug/explore` (`POST /api/topics/:slug/explore`) | Owner or allow-listed editor | Live X exploration via `xai.tools.xSearch()` + LLM categorization (existing or emergent categories). `ai-consciousness` is Owner-only. |
 | `POST /topics/:slug/posts` (`POST /api/topics/:slug/posts`) | Owner or allow-listed editor | Insert a specific X post URL or status ID with optional note & category hint. `ai-consciousness` is Owner-only. |

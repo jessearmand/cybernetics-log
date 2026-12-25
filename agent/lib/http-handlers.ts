@@ -31,7 +31,13 @@ import { apiJsonHeaders, interactivePageHeaders } from "./headers.ts";
 import { PLACEHOLDER_EDITORIAL, pageAt, renderSite } from "./render.ts";
 import { listRounds, matchSitePath } from "./rounds.ts";
 import { loadPage } from "./store.ts";
-import { decorateAiConsciousnessHtml, renderAuthPage, renderTopicIndexPage, renderTopicPage } from "./topic-render.ts";
+import {
+  decorateAiConsciousnessHtml,
+  renderAdvancedAuthPage,
+  renderAuthPage,
+  renderTopicIndexPage,
+  renderTopicPage,
+} from "./topic-render.ts";
 import { getTopicStore, persistTopicDelta, type TopicStore } from "./topic-store.ts";
 import { normalizeSlug, TOPIC_ACCENTS, type TopicAccent } from "./topics.ts";
 import { exploreTopicOnX, insertXPostIntoTopic, recategorizeTopic, type GatewayRunner } from "./x-explorer.ts";
@@ -323,16 +329,24 @@ export async function handleCorpusSubPage(
 // Auth routes
 // ---------------------------------------------------------------------------
 
-export async function handleAuthPage(request: Request, deps: HandlerDeps = {}): Promise<Response> {
+function readReturnTo(url: URL): string {
+  return safeReturnTo(url.searchParams.get("returnTo") ?? url.searchParams.get("next"));
+}
+
+async function renderAuthRoute(
+  request: Request,
+  renderer: typeof renderAuthPage,
+  deps: HandlerDeps = {},
+): Promise<Response> {
   const store = deps.store ?? getTopicStore();
   const [allTopics, loaded] = await Promise.all([store.listTopics(), loadHandlerSession(request, deps)]);
   const publicSession = toPublicSessionView(loaded.session);
   const csrfToken = loaded.session ? createCsrfToken(loaded.session) : undefined;
   const u = new URL(request.url);
-  const returnTo = safeReturnTo(u.searchParams.get("returnTo"));
+  const returnTo = readReturnTo(u);
   const oauth = getVercelOAuthConfig();
 
-  const html = renderAuthPage({
+  const html = renderer({
     allTopics,
     session: publicSession,
     csrfToken,
@@ -352,6 +366,14 @@ export async function handleAuthPage(request: Request, deps: HandlerDeps = {}): 
   );
   if (loaded.setCookie) headers.append("set-cookie", loaded.setCookie);
   return new Response(html, { headers });
+}
+
+export async function handleAuthPage(request: Request, deps: HandlerDeps = {}): Promise<Response> {
+  return renderAuthRoute(request, renderAuthPage, deps);
+}
+
+export async function handleAdvancedAuthPage(request: Request, deps: HandlerDeps = {}): Promise<Response> {
+  return renderAuthRoute(request, renderAdvancedAuthPage, deps);
 }
 
 export async function handleSessionJson(request: Request, deps: HandlerDeps = {}): Promise<Response> {
@@ -379,19 +401,20 @@ export async function handleApiKeySignIn(request: Request, deps: HandlerDeps = {
     return Response.json({ ok: false, error: "Cross-origin sign-in rejected." }, { status: 403, headers: apiJsonHeaders() });
   }
   const body = await parseBody(request);
-  const returnTo = safeReturnTo(body.returnTo);
+  const returnTo = safeReturnTo(body.returnTo || body.next);
+  const advancedAuthRedirect = `/auth/advanced?returnTo=${encodeURIComponent(returnTo)}`;
   if (!isSessionEncryptionConfigured()) {
     const msg = "SESSION_SECRET must be configured in production before signing in.";
     return wantsJson(request)
       ? Response.json({ ok: false, error: msg }, { status: 503, headers: apiJsonHeaders() })
-      : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(returnTo)}`, { error: msg });
+      : redirectWithFlash(advancedAuthRedirect, { error: msg });
   }
 
   const check = validateGatewayApiKeyFormat(body.apiKey ?? "");
   if (!check.ok) {
     return wantsJson(request)
       ? Response.json({ ok: false, error: check.error }, { status: 400, headers: apiJsonHeaders() })
-      : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(returnTo)}`, { error: check.error });
+      : redirectWithFlash(advancedAuthRedirect, { error: check.error });
   }
 
   const verified = await verifyGatewayApiKeyAgainstGateway(check.key, body.teamIdOrSlug, {
@@ -403,7 +426,7 @@ export async function handleApiKeySignIn(request: Request, deps: HandlerDeps = {
     const error = verified.error ?? "Vercel AI Gateway rejected this API key.";
     return wantsJson(request)
       ? Response.json({ ok: false, error }, { status, headers: apiJsonHeaders() })
-      : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(returnTo)}`, { error });
+      : redirectWithFlash(advancedAuthRedirect, { error });
   }
 
   const session = createApiKeySession({
@@ -427,28 +450,29 @@ export async function handleOwnerSignIn(request: Request): Promise<Response> {
     return Response.json({ ok: false, error: "Cross-origin sign-in rejected." }, { status: 403, headers: apiJsonHeaders() });
   }
   const body = await parseBody(request);
-  const returnTo = safeReturnTo(body.returnTo);
+  const returnTo = safeReturnTo(body.returnTo || body.next);
+  const advancedAuthRedirect = `/auth/advanced?returnTo=${encodeURIComponent(returnTo)}`;
   const status = ownerModeStatus();
 
   if (!status.enabled) {
     const msg = "Owner mode is not enabled on this deployment.";
     return wantsJson(request)
       ? Response.json({ ok: false, error: msg }, { status: 403, headers: apiJsonHeaders() })
-      : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(returnTo)}`, { error: msg });
+      : redirectWithFlash(advancedAuthRedirect, { error: msg });
   }
 
   if (!isSessionEncryptionConfigured()) {
     const msg = "SESSION_SECRET must be configured in production before signing in.";
     return wantsJson(request)
       ? Response.json({ ok: false, error: msg }, { status: 503, headers: apiJsonHeaders() })
-      : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(returnTo)}`, { error: msg });
+      : redirectWithFlash(advancedAuthRedirect, { error: msg });
   }
 
   if (!verifyOwnerPasscode(body.passcode ?? "")) {
     const msg = "Invalid owner passcode.";
     return wantsJson(request)
       ? Response.json({ ok: false, error: msg }, { status: 401, headers: apiJsonHeaders() })
-      : redirectWithFlash(`/auth?returnTo=${encodeURIComponent(returnTo)}`, { error: msg });
+      : redirectWithFlash(advancedAuthRedirect, { error: msg });
   }
 
   const session = createOwnerSession("Owner");
@@ -465,7 +489,7 @@ export async function handleOwnerSignIn(request: Request): Promise<Response> {
 
 export function handleVercelOAuthStart(request: Request): Response {
   const u = new URL(request.url);
-  const returnTo = safeReturnTo(u.searchParams.get("returnTo"));
+  const returnTo = readReturnTo(u);
   try {
     const { authorizeUrl, txCookie } = startVercelOAuth(request, returnTo);
     const headers = new Headers();
@@ -497,7 +521,7 @@ export async function handleLogout(request: Request, deps: HandlerDeps = {}): Pr
     return Response.json({ ok: false, error: "Cross-origin sign-out rejected." }, { status: 403, headers: apiJsonHeaders() });
   }
   const body = await parseBody(request);
-  const returnTo = safeReturnTo(body.returnTo);
+  const returnTo = safeReturnTo(body.returnTo || body.next);
   const loaded = await loadHandlerSession(request, deps);
   if (loaded.session) {
     const csrfCandidate = body._csrf || request.headers.get("x-csrf-token");

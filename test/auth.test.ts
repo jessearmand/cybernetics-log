@@ -16,6 +16,7 @@ import {
   verifyCsrfToken,
 } from "../agent/lib/auth.ts";
 import {
+  handleAdvancedAuthPage,
   handleApiKeySignIn,
   handleAuthPage,
   handleCreateTopic,
@@ -26,6 +27,7 @@ import {
   handleVercelOAuthCallback,
   handleVercelOAuthStart,
 } from "../agent/lib/http-handlers.ts";
+import { formSubmitScriptHash } from "../agent/lib/topic-render.ts";
 import { createMemoryTopicStore } from "../agent/lib/topic-store.ts";
 
 const savedEnv = { ...process.env };
@@ -571,7 +573,7 @@ test("auth: expired OAuth tokens without a usable refresh are rejected", async (
   assert.equal(failedRefresh.status, "expired");
 });
 
-test("auth: /auth page stays concise and activates Sign in with Vercel via standard Vercel App env vars", async () => {
+test("auth: /auth page shows Vercel OAuth and a single button with intro to /auth/advanced (without inline forms)", async () => {
   process.env.OWNER_PASSCODE = "owner-secret-pass-42";
   const store = createMemoryTopicStore();
   const res = await handleAuthPage(new Request("http://localhost:2000/auth?returnTo=%2Ftopics%2Fjepa"), { store });
@@ -581,13 +583,29 @@ test("auth: /auth page stays concise and activates Sign in with Vercel via stand
   assert.match(html, /Continue with Vercel/);
   assert.match(html, /<button type="button" disabled>Continue with Vercel<\/button>/);
   assert.doesNotMatch(html, /class="secondary"[^>]*>Continue with Vercel/);
-  assert.match(html, /<button type="submit">Sign in as Owner<\/button>/);
-  assert.doesNotMatch(html, /class="secondary"[^>]*>Sign in as Owner/);
   assert.match(html, /<a class="btn" href="\/auth\?returnTo=%2Fauth">Sign in<\/a>/);
-  assert.match(html, /Vercel AI Gateway API key/);
+  assert.match(html, /personal Vercel AI Gateway API key/);
+  assert.match(html, /site owner passcode/);
+  assert.match(
+    html,
+    /<a class="btn" href="\/auth\/advanced\?returnTo=%2Ftopics%2Fjepa">Sign in to AI gateway \/ as Owner<\/a>/,
+  );
+  assert.doesNotMatch(html, /class="btn secondary"[^>]*>Sign in to AI gateway \/ as Owner/);
+  assert.doesNotMatch(html, /action="\/auth\/api-key"/);
+  assert.doesNotMatch(html, /action="\/auth\/owner"/);
+  assert.doesNotMatch(html, /Sign in with API key/);
+  assert.doesNotMatch(html, /Sign in as Owner/);
   assert.doesNotMatch(html, /OAuth 2\.0|PKCE|AES-256-GCM|HKDF|VERCEL_OAUTH_CLIENT_ID/);
   assert.equal(res.headers.get("cache-control"), "private, no-store");
   assert.equal(toPublicSessionView(null).authenticated, false);
+
+  // Also preserves ?next=... as an alias for returnTo
+  const nextRes = await handleAuthPage(new Request("http://localhost:2000/auth?next=%2Ftopics%2Fai-consciousness"), { store });
+  const nextHtml = await nextRes.text();
+  assert.match(
+    nextHtml,
+    /<a class="btn" href="\/auth\/advanced\?returnTo=%2Ftopics%2Fai-consciousness">Sign in to AI gateway \/ as Owner<\/a>/,
+  );
 
   // Supports Vercel's official Sign in with Vercel env var names and defaults to offline_access
   process.env.NEXT_PUBLIC_VERCEL_APP_CLIENT_ID = "cl_app_official";
@@ -602,6 +620,130 @@ test("auth: /auth page stays concise and activates Sign in with Vercel via stand
   assert.match(enabledHtml, /href="\/auth\/vercel\/start\?returnTo=%2Ftopics%2Fjepa"/);
   assert.match(enabledHtml, /<a class="btn" href="\/auth\/vercel\/start\?returnTo=%2Ftopics%2Fjepa">Continue with Vercel<\/a>/);
   assert.doesNotMatch(enabledHtml, /Not enabled on this deployment yet/);
+});
+
+test("auth: /auth/advanced renders API key and Owner forms, respects gating, preserves returnTo/next, and keeps error redirects on /auth/advanced", async () => {
+  process.env.OWNER_PASSCODE = "owner-secret-pass-42";
+  const store = createMemoryTopicStore();
+
+  const res = await handleAdvancedAuthPage(new Request("http://localhost:2000/auth/advanced?returnTo=%2Ftopics%2Fjepa"), { store });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "private, no-store");
+  assert.match(res.headers.get("content-security-policy") ?? "", /form-action 'self'/);
+  assert.ok((res.headers.get("content-security-policy") ?? "").includes(formSubmitScriptHash()));
+
+  const html = await res.text();
+  assert.match(html, /Vercel AI Gateway API key/);
+  assert.match(html, /<form class="stack" method="POST" action="\/auth\/api-key"/);
+  assert.match(html, /<input type="hidden" name="returnTo" value="\/topics\/jepa">/);
+  assert.match(html, /<button type="submit">Sign in with API key<\/button>/);
+  assert.match(html, /<form class="stack" method="POST" action="\/auth\/owner"/);
+  assert.match(html, /<button type="submit">Sign in as Owner<\/button>/);
+  assert.doesNotMatch(html, /class="secondary"[^>]*>Sign in as Owner/);
+  assert.doesNotMatch(html, /class="secondary"[^>]*>Sign in with API key/);
+  assert.match(html, /href="\/auth\?returnTo=%2Ftopics%2Fjepa"/);
+
+  // Supports ?next=... alias as well
+  const nextRes = await handleAdvancedAuthPage(new Request("http://localhost:2000/auth/advanced?next=%2Ftopics%2Fai-consciousness"), { store });
+  const nextHtml = await nextRes.text();
+  assert.match(nextHtml, /<input type="hidden" name="returnTo" value="\/topics\/ai-consciousness">/);
+  assert.match(nextHtml, /href="\/auth\?returnTo=%2Ftopics%2Fai-consciousness"/);
+
+  // Omits Owner card when owner mode is disabled
+  delete process.env.OWNER_PASSCODE;
+  const noOwnerRes = await handleAdvancedAuthPage(new Request("http://localhost:2000/auth/advanced?returnTo=%2Ftopics%2Fjepa"), { store });
+  const noOwnerHtml = await noOwnerRes.text();
+  assert.match(noOwnerHtml, /action="\/auth\/api-key"/);
+  assert.doesNotMatch(noOwnerHtml, /action="\/auth\/owner"/);
+
+  // Failed HTML form submissions redirect back to /auth/advanced preserving returnTo and error flash
+  const badFormatRes = await handleApiKeySignIn(
+    new Request("http://localhost:2000/auth/api-key", {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        accept: "text/html",
+        origin: "http://localhost:2000",
+      },
+      body: new URLSearchParams({ apiKey: "short", returnTo: "/topics/jepa" }),
+    }),
+    acceptGatewayKey,
+  );
+  assert.equal(badFormatRes.status, 303);
+  const badFormatLoc = new URL(badFormatRes.headers.get("location")!, "http://localhost:2000");
+  assert.equal(badFormatLoc.pathname, "/auth/advanced");
+  assert.equal(badFormatLoc.searchParams.get("returnTo"), "/topics/jepa");
+  assert.match(badFormatLoc.searchParams.get("error") ?? "", /length/i);
+
+  const rejectedKeyRes = await handleApiKeySignIn(
+    new Request("http://localhost:2000/auth/api-key", {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        accept: "text/html",
+        origin: "http://localhost:2000",
+      },
+      body: new URLSearchParams({ apiKey: "vck_rejected_key_123456", returnTo: "/topics/jepa" }),
+    }),
+    { verifyApiKey: async () => false },
+  );
+  assert.equal(rejectedKeyRes.status, 303);
+  const rejectedKeyLoc = new URL(rejectedKeyRes.headers.get("location")!, "http://localhost:2000");
+  assert.equal(rejectedKeyLoc.pathname, "/auth/advanced");
+  assert.equal(rejectedKeyLoc.searchParams.get("returnTo"), "/topics/jepa");
+  assert.match(rejectedKeyLoc.searchParams.get("error") ?? "", /rejected this API key/i);
+
+  const disabledOwnerRes = await handleOwnerSignIn(
+    new Request("http://localhost:2000/auth/owner", {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        accept: "text/html",
+        origin: "http://localhost:2000",
+      },
+      body: new URLSearchParams({ passcode: "anything", returnTo: "/topics/jepa" }),
+    }),
+  );
+  assert.equal(disabledOwnerRes.status, 303);
+  const disabledOwnerLoc = new URL(disabledOwnerRes.headers.get("location")!, "http://localhost:2000");
+  assert.equal(disabledOwnerLoc.pathname, "/auth/advanced");
+  assert.equal(disabledOwnerLoc.searchParams.get("returnTo"), "/topics/jepa");
+  assert.match(disabledOwnerLoc.searchParams.get("error") ?? "", /not enabled/i);
+
+  process.env.OWNER_PASSCODE = "owner-secret-pass-42";
+  const wrongOwnerRes = await handleOwnerSignIn(
+    new Request("http://localhost:2000/auth/owner", {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        accept: "text/html",
+        origin: "http://localhost:2000",
+      },
+      body: new URLSearchParams({ passcode: "wrong-pass", returnTo: "/topics/jepa" }),
+    }),
+  );
+  assert.equal(wrongOwnerRes.status, 303);
+  const wrongOwnerLoc = new URL(wrongOwnerRes.headers.get("location")!, "http://localhost:2000");
+  assert.equal(wrongOwnerLoc.pathname, "/auth/advanced");
+  assert.equal(wrongOwnerLoc.searchParams.get("returnTo"), "/topics/jepa");
+  assert.match(wrongOwnerLoc.searchParams.get("error") ?? "", /Invalid owner passcode/i);
+
+  // Successful HTML form submission redirects to returnTo and sets session cookie
+  const okOwnerRes = await handleOwnerSignIn(
+    new Request("http://localhost:2000/auth/owner", {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        accept: "text/html",
+        origin: "http://localhost:2000",
+      },
+      body: new URLSearchParams({ passcode: "owner-secret-pass-42", returnTo: "/topics/jepa" }),
+    }),
+  );
+  assert.equal(okOwnerRes.status, 303);
+  const okOwnerLoc = new URL(okOwnerRes.headers.get("location")!, "http://localhost:2000");
+  assert.equal(okOwnerLoc.pathname, "/topics/jepa");
+  assert.match(okOwnerRes.headers.get("set-cookie") ?? "", /clog_session=v1\./);
 });
 
 test("auth: production fails closed when SESSION_SECRET is unset", async () => {

@@ -1,6 +1,7 @@
 import { defineChannel, GET, POST } from "eve/channels";
 
 import {
+  handleAdvancedAuthPage,
   handleApiKeySignIn,
   handleAuthPage,
   handleLogout,
@@ -20,6 +21,8 @@ export default defineChannel({
   routes: [
     GET("/auth", async (req) => handleAuthPage(req)),
     GET("/signin", async (req) => handleAuthPage(req)),
+    GET("/auth/advanced", async (req) => handleAdvancedAuthPage(req)),
+    GET("/signin/advanced", async (req) => handleAdvancedAuthPage(req)),
     GET("/api/auth/session", async (req) => handleSessionJson(req)),
 
     POST("/auth/api-key", async (req) => handleApiKeySignIn(req)),
