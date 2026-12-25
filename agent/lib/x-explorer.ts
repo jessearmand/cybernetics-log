@@ -62,12 +62,14 @@ const CategorizedPostSchema = z.object({
     .describe("Either an existing category id or the id of a new category declared in newCategories."),
 });
 
+export const CATEGORIZATION_POST_BATCH_SIZE = 24;
+
 const CategorizationOutputSchema = z.object({
   newCategories: z
     .array(ProposedCategorySchema)
     .max(4)
     .describe("Only create a new category when posts surface a distinct recurring X discourse theme that does not fit any existing category."),
-  posts: z.array(CategorizedPostSchema).max(24),
+  posts: z.array(CategorizedPostSchema).max(CATEGORIZATION_POST_BATCH_SIZE),
   editorialSynthesis: z
     .object({
       headline: z.string().min(8).max(150).describe("Sharp, factual editorial headline summarizing what X actually thinks right now."),
@@ -613,7 +615,7 @@ export async function insertXPostIntoTopic(opts: InsertXPostOptions): Promise<In
   const newCategories = buildCategoriesFromOutput(categorized, now);
   const validCatIds = new Set([...opts.topic.categories.map((c) => c.id), ...newCategories.map((c) => c.id)]);
 
-  let posts = reconcileCategorizedPosts(categorized, verifiedXUrls, {
+  const reconciled = reconcileCategorizedPosts(categorized, verifiedXUrls, {
     model,
     addedBy: opts.triggeredBy || "manual-insert",
     userNote: opts.userNote,
@@ -621,29 +623,25 @@ export async function insertXPostIntoTopic(opts: InsertXPostOptions): Promise<In
     validCategoryIds: validCatIds,
     forcedPost: canonicalPost,
   });
+  const matched = reconciled.find((post) => post.id === canonicalPost.statusId);
 
-  // Ensure the exact target post is inserted even if the model returned an empty array
-  if (!posts.length) {
-    const fallbackCat = validHint ?? [...validCatIds][0] ?? "general";
-    posts = [
-      {
+  // Keep the requested status only. Surrounding search hits must not be relabeled as the target.
+  const insertedPost = matched
+    ? { ...matched, id: canonicalPost.statusId, url: canonicalPost.canonicalUrl }
+    : {
         id: canonicalPost.statusId,
         url: canonicalPost.canonicalUrl,
         authorHandle: normalizeHandle(effectiveHandle ?? "unknown"),
         authorName: oembed?.authorName,
         excerpt: (oembed?.text || searchRes.text || opts.userNote || canonicalPost.canonicalUrl).slice(0, 900),
         xReactionSummary: opts.userNote?.trim() || "Inserted manually from X for topic tracking.",
-        stance: "reporting",
-        categoryId: fallbackCat,
+        stance: "reporting" as const,
+        categoryId: validHint ?? [...validCatIds][0] ?? "general",
         addedAt: now,
         addedBy: opts.triggeredBy || "manual-insert",
         sourceModel: model,
         userNote: opts.userNote?.trim() || undefined,
-      },
-    ];
-  }
-
-  const insertedPost = { ...posts[0]!, id: canonicalPost.statusId, url: canonicalPost.canonicalUrl };
+      };
   const merged = mergeTopicUpdate(opts.topic, {
     newCategories,
     newPosts: [insertedPost],
@@ -699,52 +697,60 @@ export async function recategorizeTopic(opts: RecategorizeTopicOptions): Promise
   const runner = opts.runner ?? createLiveGatewayRunner();
   const model = resolveExplorerModel(opts.model ?? DEFAULT_X_EXPLORER_MODEL);
   const now = new Date().toISOString();
-
-  const prompt = [
-    `Topic: ${opts.topic.title} (${opts.topic.slug})`,
-    `Description: ${opts.topic.description}`,
-    "",
-    "Existing categories:",
-    opts.topic.categories.map((c) => `- id: "${c.id}" | name: "${c.name}" | description: ${c.description}`).join("\n"),
-    "",
-    `Posts to recategorize (${opts.topic.posts.length} posts):`,
-    ...opts.topic.posts.map(
-      (p) =>
-        `- id=${p.id} | url=${p.url} | @${p.authorHandle} | current_cat=${p.categoryId} | stance=${p.stance} | excerpt=${JSON.stringify(p.excerpt)} | reaction=${JSON.stringify(p.xReactionSummary)}${p.userNote ? ` | note=${JSON.stringify(p.userNote)}` : ""}`,
-    ),
-    "",
-    "Re-classify every post above into the best-fitting existing category or create new categories in `newCategories` where a clear theme has emerged. Refresh `editorialSynthesis` to capture the full X discourse.",
-  ].join("\n");
-
   const categorizationModel = process.env.CATEGORIZATION_MODEL?.trim() || model;
-  const categorized = await runner.runCategorization({
-    model: categorizationModel,
-    system: buildCategorizationSystemPrompt(),
-    prompt,
-    credential: opts.credential,
-  });
 
-  const newCategories = buildCategoriesFromOutput(categorized, now);
-  const validCatIds = new Set([...opts.topic.categories.map((c) => c.id), ...newCategories.map((c) => c.id)]);
-  const verifiedUrls = opts.topic.posts.map((p) => parseXPostInput(p.url));
-
-  const reclassified = reconcileCategorizedPosts(categorized, verifiedUrls, {
-    model,
-    addedBy: opts.triggeredBy || "recategorize",
-    validCategoryIds: validCatIds,
-  });
-
-  // Preserve original metadata (addedAt, userNote) for matched posts; keep any post omitted by the model untouched
+  const discoveredCategories: TopicCategory[] = [];
+  const seenCategoryIds = new Set(opts.topic.categories.map((c) => c.id));
   const byId = new Map(opts.topic.posts.map((p) => [p.id, p]));
-  const updatedPosts: TopicPost[] = [];
   const postPatches: NonNullable<ExploreTopicResult["postPatches"]>[number][] = [];
-  const seen = new Set<string>();
-  for (const r of reclassified) {
-    const prev = byId.get(r.id);
-    if (prev) {
-      seen.add(r.id);
+  const patched = new Map<string, TopicPost>();
+  let editorialSynthesis: EditorialSynthesis | undefined;
+
+  for (let offset = 0; offset < opts.topic.posts.length; offset += CATEGORIZATION_POST_BATCH_SIZE) {
+    const batch = opts.topic.posts.slice(offset, offset + CATEGORIZATION_POST_BATCH_SIZE);
+    const knownCategories = [...opts.topic.categories, ...discoveredCategories];
+    const prompt = [
+      `Topic: ${opts.topic.title} (${opts.topic.slug})`,
+      `Description: ${opts.topic.description}`,
+      "",
+      "Existing categories:",
+      knownCategories.map((c) => `- id: "${c.id}" | name: "${c.name}" | description: ${c.description}`).join("\n"),
+      "",
+      `Posts to recategorize (${batch.length} of ${opts.topic.posts.length} posts in this batch):`,
+      ...batch.map(
+        (p) =>
+          `- id=${p.id} | url=${p.url} | @${p.authorHandle} | current_cat=${p.categoryId} | stance=${p.stance} | excerpt=${JSON.stringify(p.excerpt)} | reaction=${JSON.stringify(p.xReactionSummary)}${p.userNote ? ` | note=${JSON.stringify(p.userNote)}` : ""}`,
+      ),
+      "",
+      "Re-classify every post above into the best-fitting existing category or create new categories in `newCategories` where a clear theme has emerged. Refresh `editorialSynthesis` to capture the X discourse in this batch.",
+    ].join("\n");
+
+    const categorized = await runner.runCategorization({
+      model: categorizationModel,
+      system: buildCategorizationSystemPrompt(),
+      prompt,
+      credential: opts.credential,
+    });
+
+    for (const category of buildCategoriesFromOutput(categorized, now)) {
+      if (seenCategoryIds.has(category.id)) continue;
+      seenCategoryIds.add(category.id);
+      discoveredCategories.push(category);
+    }
+    const validCatIds = new Set([...opts.topic.categories.map((c) => c.id), ...discoveredCategories.map((c) => c.id)]);
+    const verifiedUrls = batch.map((p) => parseXPostInput(p.url));
+    const reclassified = reconcileCategorizedPosts(categorized, verifiedUrls, {
+      model,
+      addedBy: opts.triggeredBy || "recategorize",
+      validCategoryIds: validCatIds,
+      requireVerifiedStatusId: true,
+    });
+
+    for (const r of reclassified) {
+      const prev = byId.get(r.id);
+      if (!prev || patched.has(prev.id)) continue;
       const categoryId = validCatIds.has(r.categoryId) ? r.categoryId : prev.categoryId;
-      updatedPosts.push({
+      patched.set(prev.id, {
         ...prev,
         categoryId,
         stance: r.stance,
@@ -759,12 +765,12 @@ export async function recategorizeTopic(opts: RecategorizeTopicOptions): Promise
         authorRole: r.authorRole ?? prev.authorRole,
       });
     }
-  }
-  for (const prev of opts.topic.posts) {
-    if (!seen.has(prev.id)) updatedPosts.push(prev);
+
+    editorialSynthesis = buildSynthesisFromOutput(categorized, model, now) ?? editorialSynthesis;
   }
 
-  const editorialSynthesis = buildSynthesisFromOutput(categorized, model, now);
+  const newCategories = discoveredCategories;
+  const updatedPosts = opts.topic.posts.map((prev) => patched.get(prev.id) ?? prev);
   const merged = mergeTopicUpdate(opts.topic, {
     newCategories,
     replacePosts: updatedPosts,
@@ -778,8 +784,8 @@ export async function recategorizeTopic(opts: RecategorizeTopicOptions): Promise
     model,
     postsAdded: 0,
     categoriesCreated: merged.categoriesCreated,
-    synthesis: editorialSynthesis?.headline ?? `Recategorized ${updatedPosts.length} posts.`,
-    sourcesCount: updatedPosts.length,
+    synthesis: editorialSynthesis?.headline ?? `Recategorized ${postPatches.length} posts.`,
+    sourcesCount: postPatches.length,
     triggeredBy: opts.triggeredBy,
   };
 
@@ -793,7 +799,7 @@ export async function recategorizeTopic(opts: RecategorizeTopicOptions): Promise
     run,
     postsAdded: 0,
     categoriesCreated: merged.categoriesCreated,
-    sourcesCount: updatedPosts.length,
+    sourcesCount: postPatches.length,
     model,
     newCategories,
     newPosts: [],

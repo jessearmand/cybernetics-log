@@ -16,8 +16,8 @@ import {
   handleTopicPage,
 } from "../agent/lib/http-handlers.ts";
 import { createLocalTopicStore, createMemoryTopicStore, persistTopicDelta, SEED_TOPICS } from "../agent/lib/topic-store.ts";
-import { extractXStatusUrls, parseXPostInput, stanceBreakdown } from "../agent/lib/topics.ts";
-import { exploreTopicOnX, insertXPostIntoTopic, recategorizeTopic, type GatewayRunner } from "../agent/lib/x-explorer.ts";
+import { extractXStatusUrls, parseXPostInput, stanceBreakdown, type TopicPost } from "../agent/lib/topics.ts";
+import { CATEGORIZATION_POST_BATCH_SIZE, exploreTopicOnX, insertXPostIntoTopic, recategorizeTopic, type GatewayRunner } from "../agent/lib/x-explorer.ts";
 
 const savedEnv = { ...process.env };
 
@@ -348,6 +348,185 @@ test("x-explorer: single X post insertion works with URL or bare ID, respects no
   assert.match(recat.topic.editorialSynthesis?.headline ?? "", /360° control latency/);
 });
 
+test("x-explorer: insert keeps the requested status when surrounding posts are listed first", async () => {
+  const jepa = SEED_TOPICS.find((t) => t.slug === "jepa")!;
+  const targetId = "2002000000000000099";
+  const surroundingId = "2002000000000000088";
+
+  const mockRunner: GatewayRunner = {
+    async fetchOEmbed() {
+      return {
+        text: "Target post: V-JEPA beat a diffusion transformer on 360 camera control latency.",
+        authorName: "Dr. Vision",
+        authorHandle: "dr_vision",
+      };
+    },
+    async runXSearch(params) {
+      return {
+        model: params.model,
+        toolResultsCount: 0,
+        sources: [
+          { url: `https://x.com/other_voice/status/${surroundingId}` },
+          { url: `https://x.com/dr_vision/status/${targetId}` },
+        ],
+        text: [
+          `@other_voice (https://x.com/other_voice/status/${surroundingId}): Surrounding reply claiming JEPA is only a demo.`,
+          `@dr_vision (https://x.com/dr_vision/status/${targetId}): Target post about 360 control latency.`,
+        ].join("\n"),
+      };
+    },
+    async runCategorization() {
+      return {
+        newCategories: [],
+        posts: [
+          {
+            url: `https://x.com/other_voice/status/${surroundingId}`,
+            authorHandle: "other_voice",
+            authorName: "Other Voice",
+            excerpt: "Surrounding reply claiming JEPA is only a demo and not ready for robots.",
+            xReactionSummary: "Dismisses JEPA as a lab demo with no shipping robotics evidence.",
+            stance: "skeptical",
+            categoryId: "x-hype-vs-reality",
+          },
+          {
+            url: `https://x.com/dr_vision/status/${targetId}`,
+            authorHandle: "dr_vision",
+            authorName: "Dr. Vision",
+            excerpt: "Target post: V-JEPA beat a diffusion transformer on 360 camera control latency.",
+            xReactionSummary: "Reports lower control latency with V-JEPA than a diffusion transformer on 360° feeds.",
+            stance: "pragmatic",
+            categoryId: "vs-autoregressive-diffusion",
+          },
+        ],
+      };
+    },
+  };
+
+  const inserted = await insertXPostIntoTopic({
+    topic: jepa,
+    postUrlOrId: `https://x.com/dr_vision/status/${targetId}`,
+    credential: { apiKey: "vck_mock", source: "user-api-key", label: "Test" },
+    runner: mockRunner,
+  });
+
+  assert.equal(inserted.post.id, targetId);
+  assert.equal(inserted.post.url, `https://x.com/dr_vision/status/${targetId}`);
+  assert.equal(inserted.post.authorHandle, "dr_vision");
+  assert.match(inserted.post.excerpt, /Target post/);
+  assert.equal(inserted.post.stance, "pragmatic");
+  assert.equal(inserted.topic.posts.length, 1);
+  assert.equal(inserted.topic.posts[0]?.authorHandle, "dr_vision");
+});
+
+test("x-explorer: insert falls back to the requested post when categorization returns only surrounding statuses", async () => {
+  const jepa = SEED_TOPICS.find((t) => t.slug === "jepa")!;
+  const targetId = "2002000000000000199";
+  const surroundingId = "2002000000000000188";
+
+  const inserted = await insertXPostIntoTopic({
+    topic: jepa,
+    postUrlOrId: targetId,
+    userNote: "Track the original benchmark post",
+    credential: { apiKey: "vck_mock", source: "user-api-key", label: "Test" },
+    runner: {
+      async fetchOEmbed() {
+        return {
+          text: "Original target excerpt about V-JEPA control latency on 360 feeds.",
+          authorName: "Dr. Vision",
+          authorHandle: "dr_vision",
+        };
+      },
+      async runXSearch(params) {
+        return {
+          model: params.model,
+          toolResultsCount: 0,
+          sources: [{ url: `https://x.com/other_voice/status/${surroundingId}` }],
+          text: `@other_voice (https://x.com/other_voice/status/${surroundingId}): Surrounding reply only.`,
+        };
+      },
+      async runCategorization() {
+        return {
+          newCategories: [],
+          posts: [
+            {
+              url: `https://x.com/other_voice/status/${surroundingId}`,
+              authorHandle: "other_voice",
+              excerpt: "Surrounding reply claiming JEPA is only a demo and not ready for robots.",
+              xReactionSummary: "Dismisses JEPA as a lab demo with no shipping robotics evidence.",
+              stance: "skeptical",
+              categoryId: "x-hype-vs-reality",
+            },
+          ],
+        };
+      },
+    },
+  });
+
+  assert.equal(inserted.post.id, targetId);
+  assert.equal(inserted.post.authorHandle, "dr_vision");
+  assert.match(inserted.post.excerpt, /Original target excerpt/);
+  assert.equal(inserted.post.userNote, "Track the original benchmark post");
+  assert.doesNotMatch(inserted.post.excerpt, /Surrounding reply/);
+});
+
+test("x-explorer: recategorize batches topics larger than the 24-post schema cap", async () => {
+  const jepa = SEED_TOPICS.find((t) => t.slug === "jepa")!;
+  const postCount = CATEGORIZATION_POST_BATCH_SIZE + 3;
+  const posts: TopicPost[] = Array.from({ length: postCount }, (_, index) => {
+    const statusId = `20050000000000000${String(index).padStart(2, "0")}`;
+    return {
+      id: statusId,
+      url: `https://x.com/jepa_builder/status/${statusId}`,
+      authorHandle: "jepa_builder",
+      excerpt: `Practitioner report ${index} on JEPA latency in a 360° control loop.`,
+      xReactionSummary: `Original reaction ${index} before recategorization.`,
+      stance: "curious",
+      categoryId: "x-hype-vs-reality",
+      addedAt: "2026-12-18T00:00:00.000Z",
+    };
+  });
+  const topic = { ...jepa, posts };
+
+  let calls = 0;
+  const recat = await recategorizeTopic({
+    topic,
+    credential: { apiKey: "vck_mock", source: "user-api-key", label: "Test" },
+    runner: {
+      async runXSearch() {
+        throw new Error("recategorize should not search X");
+      },
+      async runCategorization({ prompt }) {
+        calls += 1;
+        const batchIds = [...prompt.matchAll(/id=(\d+)/g)].map((match) => match[1]!);
+        assert.ok(batchIds.length <= CATEGORIZATION_POST_BATCH_SIZE);
+        return {
+          newCategories: [],
+          posts: batchIds.map((statusId) => ({
+            url: `https://x.com/jepa_builder/status/${statusId}`,
+            authorHandle: "jepa_builder",
+            excerpt: `Updated excerpt for ${statusId} after batch recategorization.`,
+            xReactionSummary: `Recategorized reaction for status ${statusId}.`,
+            stance: "pragmatic" as const,
+            categoryId: "physical-vision-builds",
+          })),
+          editorialSynthesis: {
+            headline: `Batch ${calls} refreshed the JEPA discourse`,
+            summary: ["Each recategorize batch classified every post it was given."],
+            takeaways: ["Topics larger than 24 posts still get a full recategorize pass."],
+          },
+        };
+      },
+    },
+  });
+
+  assert.equal(calls, 2);
+  assert.equal(recat.postPatches?.length, postCount);
+  assert.equal(recat.topic.posts.length, postCount);
+  assert.ok(recat.topic.posts.every((post) => post.categoryId === "physical-vision-builds"));
+  assert.ok(recat.topic.posts.every((post) => post.stance === "pragmatic"));
+  assert.equal(recat.topic.posts.find((post) => post.id === posts[24]?.id)?.xReactionSummary, `Recategorized reaction for status ${posts[24]?.id}.`);
+});
+
 test("http routes: public reads work anonymously; writes require sign-in; signed-in end-to-end flow persists and renders", async () => {
   const store = createMemoryTopicStore();
   const mockRunner: GatewayRunner = {
@@ -510,6 +689,7 @@ test("http routes: public reads work anonymously; writes require sign-in; signed
     { store, runner: mockRunner },
   );
   assert.equal(recatRes.status, 200);
+  assert.equal((await recatRes.json()).postsRecategorized, 1);
 
   // Create a new topic via form with CSRF
   const createRes = await handleCreateTopic(

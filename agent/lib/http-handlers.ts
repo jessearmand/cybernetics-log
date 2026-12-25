@@ -826,6 +826,7 @@ export async function handleRecategorizeTopic(request: Request, rawSlug: string,
             topic: saved.topic,
             run: result.run,
             categoriesCreated: saved.categoriesCreated,
+            postsRecategorized: result.postPatches?.length ?? 0,
             model: result.model,
           },
           { headers: apiJsonHeaders() },
@@ -836,7 +837,7 @@ export async function handleRecategorizeTopic(request: Request, rawSlug: string,
     return redirectWithFlash(
       `/topics/${saved.topic.slug}`,
       {
-        notice: `Recategorized ${saved.topic.posts.length} posts with ${result.model}${saved.categoriesCreated ? ` (+${saved.categoriesCreated} new categories)` : ""}.`,
+        notice: `Recategorized ${result.postPatches?.length ?? 0} of ${saved.topic.posts.length} posts with ${result.model}${saved.categoriesCreated ? ` (+${saved.categoriesCreated} new categories)` : ""}.`,
       },
       gate.setCookie ? { "set-cookie": gate.setCookie } : undefined,
     );
