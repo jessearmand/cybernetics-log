@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
 import {
+  canMutateTopic,
   createApiKeySession,
   createCsrfToken,
   createOwnerSession,
@@ -277,6 +278,48 @@ test("auth: Sign in with Vercel OAuth 2.0 + PKCE start and callback flow", async
   assert.match(badStateRes.headers.get("location") ?? "", /error=OAuth\+state\+mismatch/);
 });
 
+test("auth: editor email requires verification for that address and OAuth subject", async () => {
+  process.env.VERCEL_OAUTH_CLIENT_ID = "cl_test";
+  process.env.VERCEL_OAUTH_CLIENT_SECRET = "sec_test";
+  const email = "editor@example.com";
+  process.env.ALLOWED_EDITOR_EMAILS = email;
+  const sub = "usr_editor";
+  const origin = "https://log.example.com";
+  const cases = [
+    [{ email }, {}, false],
+    [{ email, email_verified: false }, {}, false],
+    [{ email, email_verified: "true" }, {}, false],
+    [{ email, email_verified: true }, { email }, true],
+    [{ email, email_verified: true }, { email, email_verified: false }, false],
+    [{ email: "other@example.com", email_verified: true }, { email }, false],
+    [{}, { email, email_verified: true }, true],
+    [{}, { sub: "unrelated", email, email_verified: true }, false],
+  ] as const;
+  for (const [claims, profile, allowed] of cases) {
+    const start = handleVercelOAuthStart(new Request(`${origin}/auth/vercel/start`));
+    const params = new URL(start.headers.get("location")!).searchParams;
+    const cookie = extractCookieValue(start.headers.get("set-cookie")!);
+    const payload = Buffer.from(JSON.stringify({ sub, nonce: params.get("nonce"), ...claims })).toString("base64url");
+    const request = new Request(`${origin}/auth/vercel/callback?code=test&state=${params.get("state")}`, { headers: { cookie } });
+    const response = await handleVercelOAuthCallback(request, {
+      oauthDeps: {
+        fetchFn: async (url) => String(url).endsWith("/token")
+          ? Response.json({ access_token: "test", id_token: `hdr.${payload}.sig` })
+          : Response.json({ sub, ...profile }),
+      },
+    });
+    const issued = response.headers.getSetCookie().find((value) => value.startsWith("clog_session="));
+    assert.ok(issued);
+    const session = readSessionFromRequest(new Request(origin, { headers: { cookie: extractCookieValue(issued) } }));
+    assert.ok(session);
+    assert.equal(canMutateTopic(session, "jepa"), allowed, JSON.stringify({ claims, profile }));
+    assert.equal(canMutateTopic(session, "ai-consciousness"), false);
+    process.env.ALLOWED_VERCEL_USER_IDS = sub;
+    assert.equal(canMutateTopic(session, "jepa"), true);
+    delete process.env.ALLOWED_VERCEL_USER_IDS;
+  }
+});
+
 test("auth: OAuth callback rejects an id_token that is missing nonce", async () => {
   process.env.VERCEL_OAUTH_CLIENT_ID = "cl_vercel_test";
   process.env.VERCEL_OAUTH_CLIENT_SECRET = "sec_vercel_test";
@@ -415,6 +458,7 @@ test("auth: expired OAuth access tokens refresh when a refresh token is present"
     userId: "vercel:usr_editor",
     displayName: "Editor",
     email: "editor@example.com",
+    emailVerified: true,
     gatewayToken: "expired_access_token",
     refreshToken: "refresh_token_abc",
     tokenExpiresAt: now - 5_000,

@@ -188,7 +188,7 @@ Without Blob credentials, renders go to `.eve/rendered/`.
 | `VERCEL_OAUTH_SCOPES` | optional | OAuth scopes requested by Sign in with Vercel (default `openid email profile offline_access`; add the `AI Gateway | Use` scope when beta access is granted). |
 | `VERCEL_OAUTH_REDIRECT_URI` | optional | Explicit callback URL override (defaults to `<origin>/auth/vercel/callback`). |
 | `OWNER_PASSCODE` | Vercel (Production), optional **secret** | Enables Owner Mode sign-in on `/auth`, allowing authenticated owner sessions to fall back to the deployment's `VERCEL_OIDC_TOKEN` / `AI_GATEWAY_API_KEY`. |
-| `ALLOWED_EDITOR_EMAILS` | optional | Comma- or space-separated emails allowed to create topics and mutate seeded explorer topics such as `jepa`. Does not grant writes to `ai-consciousness`. |
+| `ALLOWED_EDITOR_EMAILS` | optional | Comma- or space-separated Vercel OAuth emails with `email_verified: true` allowed to create topics and mutate seeded explorer topics such as `jepa`. Does not grant writes to `ai-consciousness`. |
 | `ALLOWED_VERCEL_USER_IDS` | optional | Comma- or space-separated Vercel user ids (`usr_…` or `vercel:usr_…`) with the same editor rights as `ALLOWED_EDITOR_EMAILS`. |
 | `PUBLIC_ORIGIN` | optional | Canonical public origin used for Origin/Referer checks (for example `https://cybernetics-log-jessearmand.vercel.app`). When unset, the request `Host` header is used; `x-forwarded-host` is ignored. |
 | `ALLOW_DEPLOYMENT_GATEWAY_FALLBACK` | optional | Set to `1` only if you want non-owner signed-in sessions (e.g. OAuth users before `AI Gateway | Use` scope is granted) to fall back to the deployment's own AI Gateway auth. |

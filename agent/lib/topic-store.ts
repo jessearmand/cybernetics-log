@@ -1,5 +1,6 @@
 import { mkdir, open, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { z } from "zod";
 
 import seedAiConsciousness from "../../data/topics/ai-consciousness.json" with { type: "json" };
 import seedJepa from "../../data/topics/jepa.json" with { type: "json" };
@@ -209,21 +210,12 @@ const blobJsonPutOpts = (ifMatch?: string) =>
     ...(ifMatch ? { ifMatch } : {}),
   }) as const;
 
-async function blobGetJsonWithEtag<T>(key: string): Promise<{ data: T; etag: string } | null> {
-  try {
-    const { get } = await import("@vercel/blob");
-    const result = await get(`${BLOB_PREFIX}/${key}`, { access: blobAccess(), useCache: false });
-    if (!result || !result.stream) return null;
-    const text = await new Response(result.stream).text();
-    return { data: JSON.parse(text) as T, etag: result.blob.etag };
-  } catch {
-    return null;
-  }
-}
-
-async function blobGetJson<T>(key: string): Promise<T | null> {
-  const loaded = await blobGetJsonWithEtag<T>(key);
-  return loaded?.data ?? null;
+async function blobGetJsonWithEtag(key: string): Promise<{ data: unknown; etag: string } | null> {
+  const { get } = await import("@vercel/blob");
+  const result = await get(`${BLOB_PREFIX}/${key}`, { access: blobAccess(), useCache: false });
+  if (!result) return null;
+  if (!result.stream || !result.blob.etag) throw new Error("Missing Blob content or ETag.");
+  return { data: await new Response(result.stream).json(), etag: result.blob.etag };
 }
 
 async function blobPutJson(key: string, data: unknown, ifMatch?: string): Promise<void> {
@@ -322,21 +314,37 @@ export function createLocalTopicStore(dir: string = defaultLocalDir()): TopicSto
 }
 
 /** Vercel Blob TopicStore (backed by committed seeds + `${BLOB_PREFIX}/topics/...`). */
-export function createBlobTopicStore(): TopicStore {
+export function createBlobTopicStore({ read = blobGetJsonWithEtag, write = blobPutJson } = {}): TopicStore {
   const INDEX_KEY = "topics/index.json";
   const topicKey = (slug: string) => `topics/${slug}.json`;
 
-  const readIndexSlugs = async (): Promise<string[]> => {
-    const idx = await blobGetJson<{ slugs?: string[] }>(INDEX_KEY);
-    return Array.isArray(idx?.slugs) ? idx.slugs.filter((s): s is string => typeof s === "string") : [];
+  const readIndex = async (): Promise<{ slugs: string[]; etag?: string }> => {
+    const index = await read(INDEX_KEY);
+    if (!index) return { slugs: [], etag: undefined };
+    const { slugs } = z.object({ slugs: z.array(z.string()) }).parse(index.data);
+    return { slugs, etag: index.etag };
   };
+
+  async function registerSlug(slug: string): Promise<void> {
+    if (SEED_TOPICS.some((topic) => topic.slug === slug)) return;
+    for (let attempt = 1; ; attempt++) {
+      const { slugs, etag } = await readIndex();
+      if (slugs.includes(slug)) return;
+      try {
+        await write(INDEX_KEY, { slugs: [...slugs, slug], updatedAt: new Date().toISOString() }, etag);
+        return;
+      } catch (error) {
+        if (!isBlobConflict(error) || attempt >= MAX_PERSIST_ATTEMPTS) throw error;
+      }
+    }
+  }
 
   return {
     kind: "blob",
     async getTopic(slug) {
       const clean = normalizeSlug(slug);
-      if (!clean) return null;
-      const raw = await blobGetJson<unknown>(topicKey(clean));
+      if (!isValidTopicSlug(clean)) return null;
+      const raw = (await read(topicKey(clean)))?.data;
       if (raw) {
         const parsed = TopicRecordSchema.safeParse(raw);
         if (parsed.success) return parsed.data;
@@ -345,13 +353,13 @@ export function createBlobTopicStore(): TopicStore {
     },
     async listTopics() {
       const slugs = new Set<string>(SEED_TOPICS.map((t) => t.slug));
-      for (const s of await readIndexSlugs()) slugs.add(s);
+      for (const s of (await readIndex()).slugs) slugs.add(s);
       const loaded = await Promise.all([...slugs].map((s) => this.getTopic(s)));
       return sortTopics(loaded.filter((t): t is TopicRecord => t !== null));
     },
     async saveTopic(topic, opts) {
       const validated = TopicRecordSchema.parse(topic);
-      const existing = await blobGetJsonWithEtag<unknown>(topicKey(validated.slug));
+      const existing = await read(topicKey(validated.slug));
       const currentParsed = existing ? TopicRecordSchema.safeParse(existing.data) : null;
       const current = currentParsed?.success ? currentParsed.data : SEED_TOPICS.find((t) => t.slug === validated.slug) ?? null;
       const currentRevision = existing && currentParsed?.success ? currentParsed.data.revision : (current?.revision ?? 0);
@@ -359,14 +367,15 @@ export function createBlobTopicStore(): TopicStore {
         throw new TopicConflictError();
       }
       const next = withRevision(validated, currentRevision + 1);
+      // Register first so an index failure cannot strand a committed topic.
+      // listTopics ignores pending entries until their topic write succeeds.
+      await registerSlug(next.slug);
       try {
-        await blobPutJson(topicKey(next.slug), next, existing?.etag);
+        await write(topicKey(next.slug), next, existing?.etag);
       } catch (error) {
         if (isBlobConflict(error)) throw new TopicConflictError();
         throw error;
       }
-      const slugs = new Set<string>([...SEED_TOPICS.map((t) => t.slug), ...(await readIndexSlugs()), next.slug]);
-      await blobPutJson(INDEX_KEY, { slugs: [...slugs], updatedAt: new Date().toISOString() });
       return next;
     },
     async createTopic(input) {

@@ -15,6 +15,7 @@ export interface AuthSession {
   readonly userId: string;
   readonly displayName: string;
   readonly email?: string;
+  readonly emailVerified?: boolean;
   /** Stored ONLY inside the AES-256-GCM encrypted httpOnly cookie; never exposed to client JS or logs. */
   readonly gatewayToken?: string;
   readonly gatewayTeamIdOrSlug?: string;
@@ -321,10 +322,10 @@ export function isOwnerSession(session: AuthSession | null): boolean {
 }
 
 export function isAllowListedEditor(session: AuthSession | null): boolean {
-  if (!session) return false;
+  if (session?.mode !== "vercel-oauth") return false;
   const emails = parseAllowList(process.env.ALLOWED_EDITOR_EMAILS);
   const ids = parseAllowList(process.env.ALLOWED_VERCEL_USER_IDS);
-  if (session.email && emails.has(session.email.toLowerCase())) return true;
+  if (session.emailVerified === true && session.email && emails.has(session.email.toLowerCase())) return true;
   const userId = session.userId.toLowerCase();
   if (ids.has(userId)) return true;
   if (userId.startsWith("vercel:") && ids.has(userId.slice("vercel:".length))) return true;
@@ -627,10 +628,11 @@ export async function completeVercelOAuthCallback(
     throw new Error(typeof claims?.nonce === "string" ? "OAuth nonce mismatch." : "OAuth nonce missing.");
   }
 
-  let sub = "vercel-user";
+  const sub = claims.sub;
+  if (typeof sub !== "string" || !sub) throw new Error("OAuth subject missing.");
   let displayName = "Vercel User";
   let email: string | undefined;
-  if (typeof claims.sub === "string") sub = claims.sub;
+  let emailVerified = claims.email_verified === true;
   if (typeof claims.name === "string" && claims.name.trim()) displayName = claims.name.trim();
   else if (typeof claims.preferred_username === "string") displayName = claims.preferred_username;
   if (typeof claims.email === "string") email = claims.email;
@@ -641,11 +643,15 @@ export async function completeVercelOAuthCallback(
       headers: { authorization: `Bearer ${tokenJson.access_token}`, accept: "application/json" },
     });
     if (uiRes.ok) {
-      const ui = (await uiRes.json()) as { sub?: string; name?: string; preferred_username?: string; email?: string };
-      if (ui.sub) sub = ui.sub;
+      const ui = (await uiRes.json()) as { sub?: string; name?: string; preferred_username?: string; email?: string; email_verified?: boolean };
+      if (ui.sub !== sub) throw new Error("Ignoring unrelated UserInfo profile.");
       if (ui.name?.trim()) displayName = ui.name.trim();
       else if (ui.preferred_username?.trim()) displayName = ui.preferred_username.trim();
-      if (ui.email) email = ui.email;
+      if (typeof ui.email === "string" && ui.email) {
+        // Verification belongs to the address it accompanied.
+        if (ui.email !== email || ui.email_verified !== undefined) emailVerified = ui.email_verified === true;
+        email = ui.email;
+      }
     }
   } catch {
     // Non-fatal: ID token claims already populate basic profile
@@ -658,6 +664,7 @@ export async function completeVercelOAuthCallback(
     userId: `vercel:${sub}`,
     displayName: displayName.slice(0, 64),
     email,
+    emailVerified,
     gatewayToken: tokenJson.access_token,
     refreshToken: tokenJson.refresh_token,
     tokenExpiresAt: now + expiresInSec * 1000,

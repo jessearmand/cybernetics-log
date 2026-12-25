@@ -100,7 +100,7 @@ export const EditorialSynthesisSchema = z.object({
 export type EditorialSynthesis = z.infer<typeof EditorialSynthesisSchema>;
 
 export const TopicRecordSchema = z.object({
-  slug: z.string().min(2).max(64),
+  slug: z.string().min(2).max(64).refine(isValidTopicSlug, "Invalid or reserved topic slug"),
   title: z.string().min(2).max(100),
   subtitle: z.string().min(4).max(360),
   description: z.string().min(8).max(1500),
@@ -117,7 +117,7 @@ export const TopicRecordSchema = z.object({
 });
 export type TopicRecord = z.infer<typeof TopicRecordSchema>;
 
-export const RESERVED_SLUGS = new Set(["new", "create", "api", "auth", "signin", "logout", "about", "rounds", "topics", "github"]);
+export const RESERVED_SLUGS = new Set(["index", "new", "create", "api", "auth", "signin", "logout", "about", "rounds", "topics", "github"]);
 
 export function normalizeSlug(raw: string): string {
   return raw
