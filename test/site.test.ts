@@ -7,8 +7,16 @@ import vm from "node:vm";
 
 import { ANCHOR_REDIRECTS, anchorRedirectScript, anchorRedirectScriptHash } from "../agent/lib/anchors.ts";
 import { contentSecurityPolicy } from "../agent/lib/headers.ts";
+import {
+  handleAdvancedAuthPage,
+  handleAuthPage,
+  handleCorpusSubPage,
+  handleHomePage,
+  handleTopicPage,
+} from "../agent/lib/http-handlers.ts";
 import { PLACEHOLDER_EDITORIAL, pageAt, renderSite } from "../agent/lib/render.ts";
 import { SECTION_PAGES, latestRound, listRounds, matchSitePath, pathToStorageKey, roundPath, siteLayout } from "../agent/lib/rounds.ts";
+import { createMemoryTopicStore } from "../agent/lib/topic-store.ts";
 import type { SectionKey } from "../agent/lib/render.ts";
 
 const meta = { renderedAt: "2026-10-09T00:00:00Z", model: "deepseek/deepseek-v4.1-flash", dataSource: "bundled" };
@@ -234,4 +242,42 @@ test("layout: each section note renders exactly on the pages siteLayout reports"
   assert.equal(home.round, 7);
   assert.deepEqual(home.section_notes, ["round7"]);
   assert.equal(SECTION_PAGES.lead, 4, "the Tsao lead is a round 4 section, not home");
+});
+
+test("mobile: topbar keeps brand and auth pinned with a horizontally scrollable single-line topic nav across every page", async () => {
+  const store = createMemoryTopicStore();
+  const responses: [string, Response][] = [
+    ["/", await handleHomePage(new Request("http://localhost:2000/"), "GET", { store })],
+    ["/topics/jepa", await handleTopicPage(new Request("http://localhost:2000/topics/jepa"), "jepa", "GET", { store })],
+    [
+      "/topics/ai-consciousness",
+      await handleTopicPage(new Request("http://localhost:2000/topics/ai-consciousness"), "ai-consciousness", "GET", { store }),
+    ],
+    ["/rounds/7", await handleCorpusSubPage(new Request("http://localhost:2000/rounds/7"), "/rounds/7", "GET", { store })],
+    ["/about", await handleCorpusSubPage(new Request("http://localhost:2000/about"), "/about", "GET", { store })],
+    ["/auth", await handleAuthPage(new Request("http://localhost:2000/auth"), { store })],
+    ["/auth/advanced", await handleAdvancedAuthPage(new Request("http://localhost:2000/auth/advanced"), { store })],
+  ];
+
+  for (const [label, res] of responses) {
+    assert.equal(res.status, 200, `${label} returns 200`);
+    const html = await res.text();
+    assert.match(
+      html,
+      /<div class="topbar"><div class="topbar-inner"><a class="brand" href="\/">cybernetics-log<\/a><nav class="topnav" aria-label="Topics">/,
+      `${label} renders topbar markup`,
+    );
+    assert.match(html, /\.topbar-inner\{[^}]*flex-wrap:nowrap;align-items:center/, `${label} keeps topbar single-row`);
+    assert.match(html, /\.brand\{[^}]*flex-shrink:0;white-space:nowrap/, `${label} pins brand on the left`);
+    assert.match(html, /\.authbar\{[^}]*flex-shrink:0;white-space:nowrap/, `${label} pins authbar on the right`);
+    assert.match(
+      html,
+      /\.topnav\{[^}]*flex:1 1 0;min-width:0;display:flex;flex-wrap:nowrap;align-items:center;gap:12px;overflow-x:auto/,
+      `${label} makes topnav horizontally scrollable`,
+    );
+    assert.match(html, /\.topnav\{[^}]*scrollbar-width:none/, `${label} hides Firefox scrollbar`);
+    assert.match(html, /\.topnav::-webkit-scrollbar\{display:none\}/, `${label} hides WebKit scrollbar`);
+    assert.match(html, /\.topnav\{[^}]*mask-image:linear-gradient/, `${label} adds horizontal edge fade`);
+    assert.match(html, /\.topnav a\{[^}]*white-space:nowrap;flex-shrink:0/, `${label} keeps topnav links single-line`);
+  }
 });

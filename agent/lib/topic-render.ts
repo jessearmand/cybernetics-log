@@ -63,6 +63,25 @@ export function formSubmitScriptHash(): string {
   return `'sha256-${createHash("sha256").update(formSubmitScriptSource(), "utf8").digest("base64")}'`;
 }
 
+const TOPBAR_CSS = `
+.topbar{border-bottom:1px solid var(--line);background:var(--card)}
+.topbar-inner{max-width:960px;margin:0 auto;padding:10px 20px;display:flex;flex-wrap:nowrap;align-items:center;gap:12px;font-size:14px}
+.brand{font-weight:700;color:var(--ink);text-decoration:none;letter-spacing:-.01em;flex-shrink:0;white-space:nowrap}
+.brand:hover{text-decoration:none}
+.topnav{flex:1 1 0;min-width:0;display:flex;flex-wrap:nowrap;align-items:center;gap:12px;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:2px 12px;margin:0 -8px;-webkit-mask-image:linear-gradient(to right,transparent 0,#000 10px,#000 calc(100% - 10px),transparent 100%);mask-image:linear-gradient(to right,transparent 0,#000 10px,#000 calc(100% - 10px),transparent 100%)}
+.topnav::-webkit-scrollbar{display:none}
+.topnav a{color:var(--muted);text-decoration:none;font-weight:500;white-space:nowrap;flex-shrink:0;padding:4px 0 2px;border-bottom:2px solid transparent;line-height:1.25}
+.topnav a:hover,.topnav a[aria-current="page"]{color:var(--ink);text-decoration:none}
+.topnav a[aria-current="page"]{font-weight:700;border-bottom-color:var(--accent)}
+.authbar{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:13px;flex-shrink:0;white-space:nowrap}
+.authbar .btn{padding:5px 12px;font-size:13px;line-height:1.2;border-radius:8px}
+.authpill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--ink);text-decoration:none;font-weight:500;max-width:150px}
+.authpill:hover{border-color:var(--accent);color:var(--accent);text-decoration:none}
+.authpill .dot{width:8px;height:8px;border-radius:50%;background:#16a34a;display:inline-block;flex-shrink:0}
+.authpill .authname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:640px){.topbar-inner{padding:10px 14px;gap:10px}.authpill{max-width:96px}}
+`.trim();
+
 export const SHARED_CSS = `
 :root{--bg:#fafaf9;--card:#ffffff;--ink:#18181b;--muted:#52525b;--line:#e4e4e7;--accent:#4f46e5;--accent-soft:#eef2ff}
 @media (prefers-color-scheme:dark){:root{--bg:#0b0d12;--card:#141821;--ink:#f4f4f5;--muted:#a1a1aa;--line:#27272a;--accent-soft:#1e1b4b}}
@@ -70,18 +89,7 @@ export const SHARED_CSS = `
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-font-smoothing:antialiased}
 a{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:2px}
 .wrap{max-width:960px;margin:0 auto;padding:0 20px;overflow-x:clip}
-.topbar{border-bottom:1px solid var(--line);background:var(--card)}
-.topbar-inner{max-width:960px;margin:0 auto;padding:10px 20px;display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;font-size:14px}
-.brand{font-weight:700;color:var(--ink);text-decoration:none;letter-spacing:-.01em;margin-right:4px}
-.topnav{display:flex;flex-wrap:wrap;gap:12px;align-items:center;flex:1}
-.topnav a{color:var(--muted);text-decoration:none;font-weight:500}
-.topnav a:hover,.topnav a[aria-current="page"]{color:var(--ink)}
-.topnav a[aria-current="page"]{font-weight:700;border-bottom:2px solid var(--accent);padding-bottom:2px}
-.authbar{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:13px}
-.authbar .btn{padding:5px 12px;font-size:13px;line-height:1.2;border-radius:8px}
-.authpill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--ink);text-decoration:none;font-weight:500}
-.authpill:hover{border-color:var(--accent);color:var(--accent)}
-.authpill .dot{width:8px;height:8px;border-radius:50%;background:#16a34a;display:inline-block}
+${TOPBAR_CSS}
 .hero{background:linear-gradient(180deg,var(--accent-soft),transparent);padding:48px 0 32px;border-bottom:1px solid var(--line)}
 .hero.compact{padding:28px 0 22px}
 .kicker{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);font-weight:700;margin-bottom:8px}
@@ -138,6 +146,8 @@ blockquote.post .src{margin-top:auto;font-size:12.5px;color:var(--muted);display
 .wb-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-top:14px}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
 .panel h3{margin-bottom:6px}
+.auth-panel{display:flex;flex-direction:column}
+.auth-panel .panel-cta{margin:auto 0 0;padding-top:14px}
 form.stack{display:flex;flex-direction:column;gap:10px;margin-top:10px}
 label{display:flex;flex-direction:column;gap:4px;font-size:13.5px;font-weight:600;color:var(--ink)}
 label span.hint{font-weight:400;font-size:12.5px;color:var(--muted)}
@@ -184,7 +194,7 @@ export function renderTopBar(opts: {
 
   const returnTo = encodeURIComponent(opts.currentPath);
   const authHtml = opts.session.authenticated
-    ? `<a class="authpill" href="/auth?returnTo=${returnTo}"><span class="dot" aria-hidden="true"></span>${esc(opts.session.displayName ?? "Signed in")}</a>
+    ? `<a class="authpill" href="/auth?returnTo=${returnTo}"><span class="dot" aria-hidden="true"></span><span class="authname">${esc(opts.session.displayName ?? "Signed in")}</span></a>
        <form method="POST" action="/auth/logout" style="margin:0;display:inline">
          <input type="hidden" name="returnTo" value="${esc(opts.currentPath)}">
          ${opts.csrfToken ? `<input type="hidden" name="_csrf" value="${esc(opts.csrfToken)}">` : ""}
@@ -307,7 +317,7 @@ export function renderWorkbenchPanel(opts: {
           : "No AI Gateway credential configured";
 
   const missingCredWarning = !opts.session.hasGatewayCredential
-    ? `<div class="flash err">No AI Gateway credential is active for this session. <a href="/auth?returnTo=${returnTo}">Add an AI Gateway API key</a> or sign in as Owner with deployment Gateway credentials configured.</div>`
+    ? `<div class="flash err">No AI Gateway credential is active for this session. <a href="/auth/advanced?returnTo=${returnTo}">Add an AI Gateway API key</a> or sign in as Owner with deployment Gateway credentials configured.</div>`
     : "";
 
   const categoryOptions = [
@@ -702,7 +712,7 @@ export function renderTopicPage(opts: {
   });
 }
 
-export function renderAuthPage(opts: {
+export interface AuthPageRenderOptions {
   readonly allTopics: readonly TopicRecord[];
   readonly session: PublicSessionView;
   readonly csrfToken?: string;
@@ -712,16 +722,15 @@ export function renderAuthPage(opts: {
   readonly ownerMode: { readonly enabled: boolean; readonly requiresPasscode: boolean; readonly hasDeploymentGateway: boolean };
   readonly encryptionConfigured: boolean;
   readonly flash?: { notice?: string; error?: string };
-}): string {
-  const topBar = renderTopBar({
-    topics: opts.allTopics,
-    currentPath: "/auth",
-    session: opts.session,
-    csrfToken: opts.csrfToken,
-  });
+}
 
-  const currentCard = opts.session.authenticated
-    ? `<section id="current-session">
+function renderAuthCurrentSessionCard(opts: {
+  readonly session: PublicSessionView;
+  readonly returnTo: string;
+  readonly csrfToken?: string;
+}): string {
+  if (!opts.session.authenticated) return "";
+  return `<section id="current-session">
   <h2>Signed in</h2>
   <div class="panel">
     <p style="margin:0 0 12px">Signed in as <strong>${esc(opts.session.displayName ?? "User")}</strong>${opts.session.email ? ` (${esc(opts.session.email)})` : ""}.</p>
@@ -734,25 +743,93 @@ export function renderAuthPage(opts: {
       </form>
     </div>
   </div>
-</section>`
-    : "";
+</section>`;
+}
 
+export function renderAuthPage(opts: AuthPageRenderOptions): string {
+  const topBar = renderTopBar({
+    topics: opts.allTopics,
+    currentPath: "/auth",
+    session: opts.session,
+    csrfToken: opts.csrfToken,
+  });
+
+  const encodedReturnTo = encodeURIComponent(opts.returnTo);
+  const currentCard = renderAuthCurrentSessionCard(opts);
   const encryptionWarning = !opts.encryptionConfigured
     ? `<div class="flash err">Sign-in is currently unavailable until this deployment configures its session secret.</div>`
     : "";
 
   const vercelCard = opts.vercelOAuthEnabled
-    ? `<div class="panel">
+    ? `<div class="panel auth-panel">
   <h3>Sign in with Vercel</h3>
   <p class="fine">Use your Vercel account.</p>
-  <p style="margin-top:14px"><a class="btn" href="/auth/vercel/start?returnTo=${encodeURIComponent(opts.returnTo)}">Continue with Vercel</a></p>
+  <p class="panel-cta"><a class="btn" href="/auth/vercel/start?returnTo=${encodedReturnTo}">Continue with Vercel</a></p>
 </div>`
-    : `<div class="panel">
+    : `<div class="panel auth-panel">
   <h3>Sign in with Vercel</h3>
   <p class="fine">Use your Vercel account.</p>
-  <p style="margin-top:14px"><button type="button" disabled>Continue with Vercel</button></p>
   <p class="fine">Not enabled on this deployment yet. See the ${extLink(`${REPO_URL}#sign-in--vercel-ai-gateway-credentials`, "README")} to connect a Vercel App.</p>
+  <p class="panel-cta"><button type="button" disabled>Continue with Vercel</button></p>
 </div>`;
+
+  const advancedCard = `<div class="panel auth-panel">
+  <h3>AI Gateway key or Owner</h3>
+  <p class="fine">Sign in directly with your personal Vercel AI Gateway API key, or use the site owner passcode instead of a Vercel account.</p>
+  <p class="panel-cta"><a class="btn" href="/auth/advanced?returnTo=${encodedReturnTo}">Sign in to AI gateway / as Owner</a></p>
+</div>`;
+
+  const body = `
+<header class="hero compact">
+  <div class="wrap">
+    <div class="kicker"><a href="/" style="color:inherit;text-decoration:none">cybernetics-log</a> · sign in</div>
+    <h1>Sign in</h1>
+    <p class="dek">Reading is public. Sign in to run updates, add posts, or create topics.</p>
+  </div>
+</header>
+<div class="wrap">
+  ${renderFlash(opts.flash)}
+  ${encryptionWarning}
+  ${currentCard}
+  <section id="methods">
+    <h2>Choose a sign-in method</h2>
+    <div class="wb-grid">
+      ${vercelCard}
+      ${advancedCard}
+    </div>
+  </section>
+  <footer>
+    <dl>
+      <dt>Documentation</dt><dd>${extLink(`${REPO_URL}#sign-in--vercel-ai-gateway-credentials`, "Sign-in setup & security details (README)")}</dd>
+      <dt>Back to site</dt><dd><a href="/">All topics</a> · <a href="/topics/ai-consciousness">AI Consciousness</a> · <a href="/topics/jepa">JEPA</a></dd>
+    </dl>
+  </footer>
+</div>`;
+
+  return shell({
+    title: "Sign in",
+    description: "Sign in to update topics on cybernetics-log.",
+    accent: "indigo",
+    topBar,
+    body,
+    scripts: formSubmitScript(),
+  });
+}
+
+export function renderAdvancedAuthPage(opts: AuthPageRenderOptions): string {
+  const topBar = renderTopBar({
+    topics: opts.allTopics,
+    currentPath: "/auth/advanced",
+    session: opts.session,
+    csrfToken: opts.csrfToken,
+  });
+
+  const encodedReturnTo = encodeURIComponent(opts.returnTo);
+  const backHref = `/auth?returnTo=${encodedReturnTo}`;
+  const currentCard = renderAuthCurrentSessionCard(opts);
+  const encryptionWarning = !opts.encryptionConfigured
+    ? `<div class="flash err">Sign-in is currently unavailable until this deployment configures its session secret.</div>`
+    : "";
 
   const byoKeyCard = `<div class="panel">
   <h3>Vercel AI Gateway API key</h3>
@@ -797,9 +874,10 @@ export function renderAuthPage(opts: {
   const body = `
 <header class="hero compact">
   <div class="wrap">
-    <div class="kicker"><a href="/" style="color:inherit;text-decoration:none">cybernetics-log</a> · sign in</div>
-    <h1>Sign in</h1>
-    <p class="dek">Reading is public. Sign in to run updates, add posts, or create topics.</p>
+    <div class="kicker"><a href="/" style="color:inherit;text-decoration:none">cybernetics-log</a> · <a href="${esc(backHref)}" style="color:inherit;text-decoration:none">sign in</a></div>
+    <h1>Sign in to AI gateway / as Owner</h1>
+    <p class="dek">Use a personal Vercel AI Gateway API key or enter the site owner passcode.</p>
+    <p class="fine" style="margin-top:12px"><a href="${esc(backHref)}">← Back to sign in</a></p>
   </div>
 </header>
 <div class="wrap">
@@ -807,15 +885,15 @@ export function renderAuthPage(opts: {
   ${encryptionWarning}
   ${currentCard}
   <section id="methods">
-    <h2>Choose a sign-in method</h2>
+    <h2>Enter credentials</h2>
     <div class="wb-grid">
-      ${vercelCard}
       ${byoKeyCard}
       ${ownerCard}
     </div>
   </section>
   <footer>
     <dl>
+      <dt>Other sign-in</dt><dd><a href="${esc(backHref)}">← Back to Sign in with Vercel</a></dd>
       <dt>Documentation</dt><dd>${extLink(`${REPO_URL}#sign-in--vercel-ai-gateway-credentials`, "Sign-in setup & security details (README)")}</dd>
       <dt>Back to site</dt><dd><a href="/">All topics</a> · <a href="/topics/ai-consciousness">AI Consciousness</a> · <a href="/topics/jepa">JEPA</a></dd>
     </dl>
@@ -823,8 +901,8 @@ export function renderAuthPage(opts: {
 </div>`;
 
   return shell({
-    title: "Sign in",
-    description: "Sign in to update topics on cybernetics-log.",
+    title: "Sign in to AI gateway / as Owner",
+    description: "Sign in with a Vercel AI Gateway API key or as site owner on cybernetics-log.",
     accent: "indigo",
     topBar,
     body,
@@ -896,19 +974,9 @@ export function decorateAiConsciousnessHtml(opts: {
 
   // Minimal supplemental CSS for the injected topbar and workbench so the existing page CSS stays intact
   const extraCss = `<style>
-.topbar{border-bottom:1px solid var(--line);background:var(--card)}
-.topbar-inner{max-width:960px;margin:0 auto;padding:10px 20px;display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;font-size:14px}
-.brand{font-weight:700;color:var(--ink);text-decoration:none;letter-spacing:-.01em;margin-right:4px}
-.topnav{display:flex;flex-wrap:wrap;gap:12px;align-items:center;flex:1}
-.topnav a{color:var(--muted);text-decoration:none;font-weight:500}
-.topnav a:hover,.topnav a[aria-current="page"]{color:var(--ink)}
-.topnav a[aria-current="page"]{font-weight:700;border-bottom:2px solid var(--accent);padding-bottom:2px}
-.authbar{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:13px}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;font:600 14px/1.2 system-ui,-apple-system,sans-serif;padding:9px 14px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer;text-decoration:none}
 .btn:hover{opacity:.92;text-decoration:none}
-.authbar .btn{padding:5px 12px;font-size:13px;line-height:1.2}
-.authpill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--ink);text-decoration:none;font-weight:500}
-.authpill .dot{width:8px;height:8px;border-radius:50%;background:#16a34a;display:inline-block}
+${TOPBAR_CSS}
 button.inline-link{background:none;border:none;color:var(--muted);padding:0;font-size:13px;font-weight:500;text-decoration:underline;cursor:pointer}
 .flash{margin:16px auto 0;max-width:920px;padding:12px 16px;border-radius:10px;font-size:14.5px;border:1px solid var(--line);background:var(--card)}
 .flash.ok{border-left:4px solid #16a34a}.flash.err{border-left:4px solid #dc2626}
