@@ -1,0 +1,64 @@
+{
+  "slug": "jepa",
+  "title": "JEPA",
+  "subtitle": "What practitioners and researchers on X actually think about Joint Embedding Predictive Architectures — real 360° & physical vision builds, why adoption stops outside vision, and JEPA vs. autoregressive and diffusion transformers.",
+  "description": "Tracks live X discourse around I-JEPA, V-JEPA, V-JEPA 2, and world-model JEPA variants. Rather than summarizing papers, this log captures practitioner reactions, shipping builds, skepticism, and architectural debates: what people are actually building with JEPA in physical-world and 360° scene understanding, why almost nobody uses it beyond vision and embodied tasks yet, and how engineers weigh JEPA against autoregressive and diffusion transformers.",
+  "accent": "teal",
+  "kind": "explorer",
+  "framingPrompts": [
+    "Applications people are actually building with JEPA (360° scene understanding, video dynamics, physical environment perception, robotics, spatial vision) — and why almost no one uses JEPA beyond physical-world / vision tasks yet.",
+    "How JEPA compares to autoregressive transformers and diffusion transformers in practice: latent prediction vs. next-token prediction vs. denoising, scaling behavior, controllability, inference cost, and where practitioners pick one over the other.",
+    "What people on X actually think: unfiltered practitioner reactions, hype vs. reality, pushback on Yann LeCun's claims about LLMs, benchmark skepticism, and lessons from engineers who actually trained or deployed JEPA models."
+  ],
+  "categories": [
+    {
+      "id": "physical-vision-builds",
+      "name": "Real Builds: 360° Scene Understanding & Physical Vision",
+      "description": "Concrete applications engineers and researchers are actually shipping or prototyping with JEPA — 360° and spatial scene understanding, video action anticipation, physical-environment tracking, robotics control, and industrial vision.",
+      "keyQuestions": [
+        "Which real-world systems actually use I-JEPA or V-JEPA in production or demos?",
+        "Where does latent-space prediction beat pixel prediction for physical/360° environments?"
+      ],
+      "createdAt": "2026-12-18T00:00:00.000Z",
+      "origin": "seed"
+    },
+    {
+      "id": "beyond-vision-gap",
+      "name": "Why Almost Nobody Uses JEPA Beyond Physical / Vision Tasks",
+      "description": "Debates on X over why JEPA hasn't broken out into language, code, symbolic reasoning, or general software products — covering discrete vs. continuous domains, representation collapse, missing open tooling, and lack of a killer non-vision demo.",
+      "keyQuestions": [
+        "Is the non-vision gap a fundamental property of discrete symbols, or just missing scale and tooling?",
+        "What happened when people tried text-JEPA or non-vision JEPA?"
+      ],
+      "createdAt": "2026-12-18T00:00:00.000Z",
+      "origin": "seed"
+    },
+    {
+      "id": "vs-autoregressive-diffusion",
+      "name": "JEPA vs. Autoregressive & Diffusion Transformers",
+      "description": "Practitioner comparisons between JEPA, autoregressive transformers, and diffusion transformers (DiTs): representation quality vs. generative utility, compute efficiency, world-model fidelity, and hybrid stacks.",
+      "keyQuestions": [
+        "When do builders prefer diffusion transformers or autoregressive models over JEPA?",
+        "Does predicting in latent space actually save compute once you need pixel/action decoding?"
+      ],
+      "createdAt": "2026-12-18T00:00:00.000Z",
+      "origin": "seed"
+    },
+    {
+      "id": "x-hype-vs-reality",
+      "name": "X Practitioner Signal: Hype, Skepticism & Reality Checks",
+      "description": "What people on X actually think when cutting through keynote rhetoric — debates around Yann LeCun's anti-autoregressive framing, training stability reports, benchmark critiques, and candid engineer takes.",
+      "keyQuestions": [
+        "Where do X practitioners think JEPA is underrated vs. overhyped?",
+        "What friction do engineers report when trying to train or fine-tune JEPA themselves?"
+      ],
+      "createdAt": "2026-12-18T00:00:00.000Z",
+      "origin": "seed"
+    }
+  ],
+  "posts": [],
+  "runs": [],
+  "createdAt": "2026-12-18T00:00:00.000Z",
+  "updatedAt": "2026-12-18T00:00:00.000Z",
+  "revision": 0
+}

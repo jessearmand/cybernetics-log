@@ -17,9 +17,11 @@
     "instruction:sync": "node scripts/sync-default-instruction.mjs"
   },
   "dependencies": {
+    "@ai-sdk/gateway": "^4.0.175",
+    "@ai-sdk/xai": "^5.0.67",
     "@vercel/blob": "^2.8.1",
     "@vercel/connect": "2.6.0",
-    "ai": "^7.0.137",
+    "ai": "^7.1.14",
     "eve": "^0.90.0",
     "just-bash": "^3.6.0",
     "zod": "4.5.4"
